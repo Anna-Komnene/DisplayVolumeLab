@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Installed binaries are system-owned. Persist only the local display choice
+# and buffer preference inside the audio service account's private directory.
+set -eu
+[ "$3" = "/" ] || exit 1
+folder='/Library/Application Support/DisplayVolumeLab'
+plist=/Library/LaunchDaemons/local.displayvolumelab.Relay.plist
+/usr/bin/codesign --verify --strict "$folder/RelayService"
+/usr/bin/codesign --verify --strict /Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver
+/usr/bin/codesign --verify --deep --strict '/Applications/Display Volume Lab.app'
+[ ! -L "$folder/State" ] || exit 1
+/usr/bin/install -d -o _coreaudiod -g _coreaudiod -m 0700 "$folder/State"
+/usr/sbin/chown root:wheel "$plist"
+/bin/chmod 644 "$plist"
+if /bin/launchctl print system/local.displayvolumelab.Relay >/dev/null 2>&1; then
+    /bin/launchctl bootout system/local.displayvolumelab.Relay
+fi
+/bin/launchctl bootstrap system "$plist"
+route=/Library/LaunchAgents/local.displayvolumelab.Route.plist
+/usr/bin/codesign --verify --strict "$folder/DisplayWatch"
+/usr/sbin/chown root:wheel "$route"
+/bin/chmod 644 "$route"
+uid=$(/usr/bin/stat -f %u /dev/console)
+if [ "$uid" -ge 500 ] && /bin/launchctl print "gui/$uid" >/dev/null 2>&1; then
+    /bin/launchctl bootout "gui/$uid/local.displayvolumelab.Route" 2>/dev/null || :
+    /bin/launchctl bootstrap "gui/$uid" "$route"
+fi

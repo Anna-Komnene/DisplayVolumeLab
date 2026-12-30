@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>local.displayvolumelab.Relay</string>
+<key>UserName</key><string>_coreaudiod</string>
+<key>GroupName</key><string>_coreaudiod</string>
+<key>ProgramArguments</key><array><string>/Library/Application Support/DisplayVolumeLab/RelayService</string></array>
+<key>MachServices</key><dict><key>local.displayvolumelab.Relay</key><true/></dict>
+<key>ProcessType</key><string>Interactive</string>
+<key>ThrottleInterval</key><integer>1</integer>
+<key>ExitTimeOut</key><integer>5</integer>
+</dict></plist>

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "Channel.h"
+#include <CoreAudio/CoreAudio.h>
+#include <CoreAudio/HostTime.h>
+#include <cmath>
+#include <cstring>
+#include <limits>
+namespace receiver {
+using link04::Channel;
+inline Channel *shared = nullptr; // replaced only after synchronous teardown of the physical I/O proc.
+constexpr UInt32 kRingCapacityFrames = link04::capacity, kMaxQueuedFrames = link04::limit,
+                 kMaxDeviceBlock = 2048, kBytesPerFrame = 8;
+inline std::atomic<UInt64> gDrainDeadline{1}, gRelayEpoch{0};
+inline UInt32 PrebufferFramesFor(UInt32 n) { return n; }
+inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance(target); }
+#define DVL_RECEIVER
+#define gRunningClients shared->running
+#define gRing shared->ring
+#define gWritePosition shared->write
+#define gReadPosition shared->read
+#define gWriteBlock shared->width
+#define gLastWriteTicks shared->time
+#define gRelayPriming shared->prime
+#define gFramesRead shared->rendered
+#define gVolumeLeft shared->left
+#define gVolumeRight shared->right
+#define gMute shared->mute
+#define gUnderruns shared->dry
+#define gProtect shared->protect
+#define gPhaseFrames shared->phase
+#define gSilentRemoved shared->trim
+#define gCompressed shared->shorter
+#define gStretched shared->longer
+#include "Relay.h"
+#undef DVL_RECEIVER
+#undef gRunningClients
+#undef gRing
+#undef gWritePosition
+#undef gReadPosition
+#undef gWriteBlock
+#undef gLastWriteTicks
+#undef gRelayPriming
+#undef gFramesRead
+#undef gVolumeLeft
+#undef gVolumeRight
+#undef gMute
+#undef gUnderruns
+#undef gProtect
+#undef gPhaseFrames
+#undef gSilentRemoved
+#undef gCompressed
+#undef gStretched
+inline void reset() {
+    ++gRelayEpoch;
+    if (shared) {
+        shared->prime = true;
+        shared->protect = false;
+        shared->actual = 0;
+        shared->wait = -1;
+        shared->lead = -1;
+        shared->phase = -1;
+        shared->peakOut = 0;
+    }
+}
+inline std::atomic<UInt64> lastCallback{0};
+inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *, const AudioTimeStamp *,
+                       AudioBufferList *out, const AudioTimeStamp *future, void *) {
+    auto now = AudioGetCurrentHostTime();
+    lastCallback.store(now, std::memory_order_relaxed);
+    if (!out || !out->mNumberBuffers)
+        return noErr;
+    auto &b = out->mBuffers[0];
+    UInt32 n = b.mNumberChannels ? b.mDataByteSize / sizeof(float) / b.mNumberChannels : 0;
+    auto *s = shared;
+    if (!s || !n || n > kMaxDeviceBlock) {
+        for (UInt32 i = 0; i < out->mNumberBuffers; ++i)
+            if (out->mBuffers[i].mData)
+                std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
+        return noErr;
+    }
+    s->actual = n;
+    if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
+        s->lead = int(AudioConvertHostTimeToNanos(future->mHostTime - now) / 1000);
+    const auto pos = s->read.load(), rendered = s->rendered.load();
+    FillOutputBufferList(out, n);
+    const auto end = s->read.load();
+    if (end == pos + n && s->rendered.load() == rendered + n) {
+        // Four timestamps per callback estimate mean input residence, including split blocks.
+        UInt64 elapsed = 0;
+        for (unsigned j = 0; j < 4; j++) {
+            auto stamp = s->stamp[((pos + (2 * j + 1) * n / 8) & link04::mask) / Channel::group].load(
+                std::memory_order_relaxed);
+            if (stamp && now > stamp)
+                elapsed += now - stamp;
+        }
+        s->wait = int(AudioConvertHostTimeToNanos(elapsed / 4) / 1000);
+    } else
+        s->wait = -1;
+    float peak = 0;
+    if (b.mData) {
+        const float *p = static_cast<const float *>(b.mData);
+        const unsigned length = b.mDataByteSize / sizeof(float);
+        unsigned i = 0;
+        float a = 0, c = 0, d = 0;
+        for (; i + 3 < length; i += 4) {
+            peak = std::max(peak, std::abs(p[i]));
+            a = std::max(a, std::abs(p[i + 1]));
+            c = std::max(c, std::abs(p[i + 2]));
+            d = std::max(d, std::abs(p[i + 3]));
+        }
+        peak = std::max(std::max(peak, a), std::max(c, d));
+        for (; i < length; ++i)
+            peak = std::max(peak, std::abs(p[i]));
+    }
+    s->peakOut = peak;
+    if (!s->running.load() && !s->queued())
+        s->prime = true;
+    return noErr;
+}
+} // namespace receiver

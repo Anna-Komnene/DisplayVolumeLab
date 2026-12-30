@@ -1,0 +1,33 @@
+# Local device configuration may include a persistent device identifier.
+TargetConfig.local.h
+
+# build.sh writes test executables, payloads and packages only under build.* directories.
+build.*/
+build/
+*.pkg
+*.driver/
+*.dSYM/
+*.o
+*.log
+.DS_Store
+
+# Local build products, IDE preferences, developer identities and device state
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcworkspace/
+*.app/
+*.zip
+*.dmg
+*.pkg
+*.cer
+*.p12
+*.p8
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
+*.xcconfig
+.env
+.env.*
+State/

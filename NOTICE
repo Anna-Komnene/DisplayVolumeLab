@@ -1,0 +1,40 @@
+Display Volume Lab 0.5.0
+Experimental independent adaptation of the Mac Display Volume audio driver.
+Upstream project by boyan01, Copyright 2026, Apache License 2.0
+https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138
+Upstream archive SHA-256: 55dbf85336bdc9fa640b5e924d3a6aaf4cbed5731ea2055831440ab08dc76acb
+
+This project is unaffiliated with Apple, Xiaomi or the upstream project.
+The Apache License, Version 2.0 accompanies the source and the driver in LICENSE.
+Device names identify compatible hardware or test configurations.
+
+The driver and Info.plist differ from the upstream files. Changes include new
+bundle, factory and device identities, a fixed output target, conservative
+initial gain, revised level conversions and channel handling, and removal of
+automatic system-output changes. This distribution uses a separate installer
+and build script and does not include the upstream GUI or installation scripts.
+
+The 0.2.0 adaptation added a bounded stereo relay, removal of startup silence,
+linked overlap correction, gain ramps, delayed shutdown, tail drainage, deferred
+device discovery, runtime counters and timing tests.
+
+The 0.3.0 experimental fork adds explicit HDMI and DisplayPort selection by name
+and optional UID, updates the diagnostic tools, and adds synthetic coverage for
+target matching and smaller audio blocks. Only the original Mi Monitor HDMI
+configuration was tested on physical hardware in the previous local release.
+
+The 0.3.0 relay adjusts overlap and reserve using both callback sizes and their
+relative timing. This distribution also adds a comparative offline benchmark
+and an opt-in silent HDMI client for measuring queue delay with synthetic input.
+
+Version 0.4.0 splits the client and server into an output-only HAL plug-in
+and a separate XPC relay, adds a shared ring, runtime display selection,
+buffer recovery, native settings, and real-device diagnostic tools.
+
+Version 0.5.0 adds clock-only mixer pacing, event-driven device recovery,
+one-shot per-user output routing, idle service exit and a split-window benchmark.
+
+The repository includes the original upstream license file verbatim in
+licenses/UPSTREAM.txt. The source revision identified above names Apache 2.0
+but abbreviates portions of its text. LICENSE contains the complete Apache
+License 2.0 for this project. Upstream notices and terms are retained.
