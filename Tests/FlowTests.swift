@@ -40,7 +40,7 @@ private actor FakeSetup: SetupIO {
                                    selected: key == saved, reason: canUse ? "" : "Unsupported format",
                                    key: key, policy: preset.policy, protect: preset.protect,
                                    cap: preset.cap, mode: preset.mode, remembered: presets[key] != nil,
-                                   volume: 0.25)
+                                   volume: 0.25, ultra: preset.ultra)
         }
         let current = saved.flatMap { presets[$0] } ?? DisplayPreset()
         return Snapshot(devices: devices, mode: current.mode, status: "", configured: saved != nil,
@@ -49,7 +49,8 @@ private actor FakeSetup: SetupIO {
     }
 
     func save(_ key: String, _ preset: DisplayPreset) async throws {
-        events.append("save \(key) \(preset.mode) \(preset.policy) \(preset.protect) \(preset.cap)")
+        events.append("save \(key) \(preset.mode) \(preset.policy) \(preset.protect) \(preset.cap)" +
+                      (preset.ultra ? " ultra" : ""))
         saved = key
         presets[key] = preset
         driverReady = true
@@ -207,6 +208,12 @@ private actor FakeSetup: SetupIO {
         await switcher.saveOnly()
         await dual.expect(["save 42 256 2 false 50"])
         precondition(switcher.active)
+        switcher.edit { $0.preset.ultra = true }
+        await switcher.reload(automatic: true)
+        precondition(switcher.canSaveOnly && switcher.plan?.preset.ultra == true)
+        await switcher.saveOnly()
+        await dual.expect(["save 42 256 2 false 50 ultra"])
+        precondition(switcher.active && switcher.plan?.preset.ultra == true)
         switcher.edit { $0.selected = "77" }
         precondition(switcher.changingDisplay && !switcher.canSaveOnly)
         precondition(switcher.plan?.preset == DisplayPreset())
@@ -227,7 +234,15 @@ private actor FakeSetup: SetupIO {
         await dual.expect(["save 77 0 1 true 72"])
         precondition(switcher.active && switcher.plan?.selected == "77")
         switcher.edit { $0.selected = "42" }
-        precondition(switcher.plan?.preset == DisplayPreset(mode: 256, policy: 2, protect: false, cap: 50))
+        precondition(switcher.plan?.preset == DisplayPreset(mode: 256, policy: 2, protect: false, cap: 50, ultra: true))
+        switcher.edit { $0.selected = "77" }
+        switcher.edit { $0.preset.ultra = true }
+        await switcher.saveOnly()
+        await dual.expect(["save 77 0 1 true 72 ultra"])
+        switcher.edit { $0.preset.ultra = false }
+        await switcher.saveOnly()
+        await dual.expect(["save 77 0 1 true 72"])
+        precondition(switcher.active && switcher.plan?.preset.ultra == false)
         print("PASS save-only safety, explicit target consent and per-display recall")
         print("PASS simulated first run, save only, reconnect preference, blocked devices, route failure, retry, restore and volume key.")
     }

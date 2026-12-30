@@ -137,9 +137,12 @@ struct Snapshot {
         return valid && ok && result == 0;
     }
 };
-bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing) {
+bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing, bool warm = false) {
     const bool parked = !v && !h && !playing;
     auto matches = [&](const Status &s) {
+        if (warm)
+            return h == s.target() && s.online() && !s.n("running") && !s.n("queuedFrames") &&
+                   s.field("target") == "yes" && s.n("targetIOFrames") > 0 && !s.n("targetStartError");
         return parked || (h == s.target() && (playing ? s.ready() : s.idle()));
     };
     Status first(v);
@@ -148,7 +151,7 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing) {
     if (!parked)
         std::printf("cpu_begin%s\n", first.text.c_str());
     Snapshot a, b;
-    if (!a.take() || !a.has("HAL") || (playing && !a.has("RelayService"))) {
+    if (!a.take() || !a.has("HAL") || ((playing || warm) && !a.has("RelayService"))) {
         std::puts("CPU unavailable. Cannot identify the running driver or relay.");
         return false;
     }
@@ -166,6 +169,9 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing) {
     bool steady = matches(last) && (parked || v == device()) &&
                   (playing ? frames >= 0.98 * elapsed * 48000 && frames <= 1.02 * elapsed * 48000
                            : frames == 0 && last.n("written") == first.n("written"));
+    if (warm && (first.n("startUS") != last.n("startUS") ||
+                 first.n("changes") != last.n("changes") || first.n("routeEpoch") != last.n("routeEpoch")))
+        steady = false;
     long long total = 0, rss = 0;
     int count = 0;
     for (auto &[pid, p] : a.procs) {
@@ -350,9 +356,9 @@ int main(int argc, char **argv) {
     auto timing = argc > 3 ? integer(argv[3]) : 12;
     auto warmup = argc > 4 ? integer(argv[4]) : 7;
     if (!((op == "report" && argc <= 2) || (op == "test" && argc <= 5) ||
-          (op == "live" && argc <= 4) || ((op == "idle" || op == "parked") && argc <= 3)) ||
+          (op == "live" && argc <= 4) || ((op == "idle" || op == "warm" || op == "parked") && argc <= 3)) ||
         cpu < 1 || cpu > 600 || timing < 1 || timing > 600 || warmup < 0 || warmup > 60) {
-        std::fprintf(stderr, "Usage: bench05 report | parked [cpu_s] | idle [cpu_s] | live [cpu_s [latency_s]] | "
+        std::fprintf(stderr, "Usage: bench05 report | parked [cpu_s] | idle [cpu_s] | warm [cpu_s] | live [cpu_s [latency_s]] | "
                              "test [cpu_s [latency_s [warmup_s]]]\n");
         return 64;
     }
@@ -377,8 +383,9 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(seconds(warmup));
         delta("preheat_delta", initial, Status(v));
     }
-    bool ok = !cancel && cpuWindow(v, h, seconds(cpu), op != "idle");
-    if (!cancel && op != "idle")
+    const bool playing = op == "test" || op == "live";
+    bool ok = !cancel && cpuWindow(v, h, seconds(cpu), playing, op == "warm");
+    if (!cancel && playing)
         ok = latencyWindow(v, h, seconds(timing)) && ok;
     delta("session_delta", initial, Status(v));
     bool stopped = stream.stop();

@@ -12,6 +12,7 @@ inline Channel *shared = nullptr; // replaced only after synchronous teardown of
 constexpr UInt32 kRingCapacityFrames = link04::capacity, kMaxQueuedFrames = link04::limit,
                  kMaxDeviceBlock = 2048, kBytesPerFrame = 8;
 inline std::atomic<UInt64> gDrainDeadline{1}, gRelayEpoch{0};
+inline std::atomic<bool> gWarmStart{false};
 inline UInt32 PrebufferFramesFor(UInt32 n) { return n; }
 inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance(target); }
 #define DVL_RECEIVER
@@ -53,6 +54,7 @@ inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance
 #undef gStretched
 inline void reset() {
     ++gRelayEpoch;
+    gWarmStart = false;
     if (shared) {
         shared->prime = true;
         shared->protect = false;
@@ -83,6 +85,23 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
         const auto started = s->startTime.load();
         s->callbackUS = started && now > started ? UInt32(AudioConvertHostTimeToNanos(now - started) / 1000) : 0;
         s->initialFrames = s->queued();
+    }
+    // The physical clock keeps ticking during standby. No mixing, peak
+    // scan or stamp reads are needed until the next producer or tail.
+    if (!s->running.load(std::memory_order_acquire) && !s->queued()) {
+        for (UInt32 i = 0; i < out->mNumberBuffers; ++i)
+            if (out->mBuffers[i].mData)
+                std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
+        if (s->actual.load(std::memory_order_relaxed) != n)
+            s->actual = n;
+        if (!gWarmStart.load(std::memory_order_relaxed) || !s->prime.load(std::memory_order_relaxed) ||
+            s->peakOut.load(std::memory_order_relaxed) != 0.f || s->wait.load(std::memory_order_relaxed) != -1) {
+            s->wait = s->lead = -1;
+            s->peakOut = 0.f;
+            s->prime = true;
+            gWarmStart = true;
+        }
+        return noErr;
     }
     s->actual = n;
     if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
@@ -131,8 +150,10 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
             peak = std::max(peak, std::abs(p[i]));
     }
     s->peakOut = peak;
-    if (!s->running.load() && !s->queued())
+    if (!s->running.load() && !s->queued()) {
         s->prime = true;
+        gWarmStart = true;
+    }
     return noErr;
 }
 } // namespace receiver

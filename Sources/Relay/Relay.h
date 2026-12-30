@@ -24,6 +24,7 @@ struct SinkState {
     float gain[2] = {};
     bool validGain = false;
     UInt32 countDown = 0, probeIn = 0;
+    UInt32 resumeFrames = 0;
     unsigned fraction = 0;
     UInt64 nextFrame = 0;
     UInt32 early = 0;
@@ -96,6 +97,15 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
                         writeBlock <= kMaxDeviceBlock;
     bool priming = gRelayPriming.load(std::memory_order_acquire);
     const bool protectedMode = gProtect.load(std::memory_order_relaxed);
+    // A live HDMI callback can outpace the virtual mixer while its clock
+    // restarts. A fresh physical start has already accumulated input.
+#ifdef DVL_RECEIVER
+    const bool resuming = priming && gWarmStart.load(std::memory_order_relaxed);
+#else
+    constexpr bool resuming = false;
+#endif
+    if (priming)
+        gSink.resumeFrames = 0;
     // A restarted mixer or reconfigured endpoint has a new phase.
     // Forget the previous schedule, while retaining the last gain for ramps.
     if ((priming && !gSink.first) || gSink.nextFrame != pos ||
@@ -119,9 +129,6 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         std::memset(output, 0, frames * kBytesPerFrame);
         return 0;
     }
-    if (priming)
-        gRelayPriming.store(false, std::memory_order_release);
-
     int slip = 0;
     UInt32 removed = 0;
     unsigned fraction = gSink.fraction, step = 0;
@@ -154,7 +161,13 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         int reserved = writeBlock <= frames
                            ? (age < UInt32(margin) ? width : 0)
                            : std::max(0, (width + margin - 1 - int(age)) / quantum) * quantum;
-        const int needed = safe + reserved;
+        int needed = safe + reserved;
+        // The first producer block may span four 128-frame callbacks, then
+        // switch to 128 at a different phase. Reserve two callbacks past
+        // the predicted next write in that case, one for matched clocks.
+        // Count down only rendered frames, across the width transition.
+        if (resuming && quantum == 128)
+            needed = std::max(needed, width > quantum ? reserved + 2 * quantum : quantum);
         const bool unstable = gSink.jitter > std::min(96, std::min(width, quantum) / 3);
         if (unstable && width == quantum)
             margin = std::min(width - 1, gSink.jitter + 32);
@@ -162,10 +175,11 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         if (unstable)
             excess = std::min(excess, lead - spare - width - margin);
         if (priming && int(available - frames) < needed && !protectedMode) {
-            gRelayPriming.store(true, std::memory_order_release);
             std::memset(output, 0, frames * kBytesPerFrame);
             return 0;
         }
+        if (resuming && quantum == 128)
+            gSink.resumeFrames = 2048;
         const int minEdit = std::min(16, width / 8);
         // In addition to chasing a deep backlog, reclaim a stable partial
         // block only after a full observation window. Never do so near a wrap.
@@ -174,7 +188,8 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         gSink.spareTicks = calm ? std::min(gSink.spareTicks + 1, 32) : 0;
         // Preserve cadence on steady streams. Collapse only verified consecutive
         // digital zero at the head of an oversized queue, never a nonzero sample.
-        if (excess > 0 && (priming || lead > spare + int(writeBlock) + margin || gSink.spareTicks >= 16)) {
+        if (!gSink.resumeFrames && excess > 0 &&
+            (priming || lead > spare + int(writeBlock) + margin || gSink.spareTicks >= 16)) {
             UInt32 zeros = 0;
             while (zeros < UInt32(excess) && digitalZero(frameAt(pos + zeros)))
                 ++zeros;
@@ -202,7 +217,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
             --gSink.countDown;
         if (gSink.probeIn)
             --gSink.probeIn;
-        if (!gSink.first) {
+        if (!gSink.first && !gSink.resumeFrames) {
             if (!gSink.countDown && (gSink.late >= 4 || gSink.spareTicks >= 16) && excess >= minEdit) {
                 // Whole cycles can be removed without changing pitch. If the
                 // two channels disagree, refuse the splice even under load.
@@ -239,6 +254,19 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         gSink.previousPhase = std::max(0, int(available - frames) + int(age) - slip);
     }
     const UInt32 count = std::min(available, frames);
+    if (priming) {
+#ifdef DVL_RECEIVER
+        if (resuming && count) {
+            // An idle volume change must apply to the very first sample,
+            // even when a short sound has already entered its drain.
+            gSink.validGain = false;
+            gWarmStart.store(false, std::memory_order_relaxed);
+        }
+#endif
+        gRelayPriming.store(false, std::memory_order_release);
+    }
+    if (gSink.resumeFrames)
+        gSink.resumeFrames -= std::min(count, gSink.resumeFrames);
     // If the surplus disappears mid-step (stop, jitter, or a drain), return
     // gently to the unshifted clock before reaching the available tail.
     const bool glide = step || (fraction && !slip && count > timing::radius);

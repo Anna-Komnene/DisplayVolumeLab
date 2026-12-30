@@ -36,10 +36,14 @@ int main() {
         }
         ch.running = 0;
         AudioBufferList b{1, {{2, 128 * 8, out.data()}}};
+        out.fill(1.f);
         receiver::render(0, nullptr, nullptr, nullptr, &b, nullptr, nullptr);
         assert(ch.prime && !ch.queued() && ch.dry == 0 && ch.dropped == 0);
-        assert(ch.peakOut == 0.f);
+        assert(ch.peakOut == 0.f && gWarmStart && ch.wait == -1);
+        assert(std::all_of(out.begin(), out.begin() + 256, [](float x) { return x == 0.f; }));
     }
+    receiver::reset();
+    assert(!gWarmStart);
     // Right-only audio in two independent buffers must report the same
     // peak as the equivalent interleaved stream. Include invalid stamps to
     // check that missing observations neither dilute nor fabricate latency.

@@ -29,12 +29,13 @@ struct Profile {
     UInt32 policy = onConnect, protect = 1, cap = 100;
     float left = .25f, right = .25f, leftRatio = 1, rightRatio = 1;
     UInt32 muted = 0;
+    UInt32 ultra = 0;
     bool valid() const {
         if (binding.format != Preference::current || !decode({
                 reinterpret_cast<const unsigned char *>(&binding), sizeof binding}).configured())
             return false;
         return options(binding.mode, policy, cap) && binding.autoSwitch == (policy != manual) &&
-               protect <= 1 && muted <= 1 && unit(left) && unit(right) && unit(leftRatio) && unit(rightRatio) &&
+               ultra <= 1 && protect <= 1 && muted <= 1 && unit(left) && unit(right) && unit(leftRatio) && unit(rightRatio) &&
                std::max(leftRatio, rightRatio) == 1 && std::max(left, right) <= float(cap) / 100;
     }
     void limit(UInt32 value) {
@@ -46,9 +47,11 @@ struct Profile {
         }
     }
 };
-static_assert(std::is_trivially_copyable_v<Profile> && sizeof(Profile) == 1068);
+inline constexpr size_t oldSize = offsetof(Profile, ultra);
+static_assert(std::is_trivially_copyable_v<Profile> && std::is_standard_layout_v<Profile>);
+static_assert(oldSize == 1068 && sizeof(Profile) == 1072);
 struct ProfileHeader {
-    static constexpr UInt32 current = 0x444c0601;
+    static constexpr UInt32 previous = 0x444c0601, current = 0x444c0602;
     UInt32 format = current, count = 0;
 };
 inline constexpr size_t maxFileBytes = sizeof(ProfileHeader) + sizeof(Profile) * maxProfiles;
@@ -91,13 +94,15 @@ struct Profiles {
         if (data.size() < sizeof h)
             return {};
         std::memcpy(&h, data.data(), sizeof h);
-        if (h.format != ProfileHeader::current || !h.count || h.count > maxProfiles ||
-            data.size() != sizeof h + h.count * sizeof(Profile))
+        const bool legacy = h.format == ProfileHeader::previous;
+        const size_t stride = legacy ? oldSize : sizeof(Profile);
+        if ((!legacy && h.format != ProfileHeader::current) || !h.count || h.count > maxProfiles ||
+            data.size() != sizeof h + h.count * stride)
             return {};
         Profiles result;
         for (size_t i = 0; i < h.count; ++i) {
             Profile p;
-            std::memcpy(&p, data.data() + sizeof h + i * sizeof p, sizeof p);
+            std::memcpy(&p, data.data() + sizeof h + i * stride, stride);
             if (!p.valid() || result.lookup(p.binding.uid))
                 return {};
             result.entries.push_back(p);
@@ -107,10 +112,17 @@ struct Profiles {
     std::vector<unsigned char> encode() const {
         if (entries.empty() || entries.size() > maxProfiles)
             return {};
-        ProfileHeader h{ProfileHeader::current, UInt32(entries.size())};
-        std::vector<unsigned char> data(sizeof h + entries.size() * sizeof(Profile));
+        // Keep the original byte format (including for rollback) until an
+        // owner explicitly opts a display into continuous prewarming.
+        const bool extended = std::any_of(entries.begin(), entries.end(), [](const auto &p) {
+            return p.ultra != 0;
+        });
+        const size_t stride = extended ? sizeof(Profile) : oldSize;
+        ProfileHeader h{extended ? ProfileHeader::current : ProfileHeader::previous, UInt32(entries.size())};
+        std::vector<unsigned char> data(sizeof h + entries.size() * stride);
         std::memcpy(data.data(), &h, sizeof h);
-        std::memcpy(data.data() + sizeof h, entries.data(), data.size() - sizeof h);
+        for (size_t i = 0; i < entries.size(); ++i)
+            std::memcpy(data.data() + sizeof h + i * stride, &entries[i], stride);
         return parse(data) ? data : std::vector<unsigned char>{};
     }
 

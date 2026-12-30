@@ -4,6 +4,7 @@
 #include "Receiver.h"
 #include <notify.h>
 #include "Recovery.h"
+#include "Standby.h"
 #include "Profiles.h"
 #include <cerrno>
 #include <dispatch/dispatch.h>
@@ -40,7 +41,14 @@ bool fallback = false, busy = false;
 ReserveRecovery recovery;
 dispatch_source_t watchdog;
 UInt64 routeUntil = 0, parkToken = 0, scanSerial = 0, sleepSerial = 0;
-bool clockArmed = false, manualPark = false;
+bool manualPark = false, defaultRoute = false;
+unsigned clockPeriod = 0;
+Standby standby;
+UInt64 checkRouteAt = 0, routeSerial = 0;
+bool routeObserverReady = false;
+bool ultra() {
+    return activeProfile < profiles.entries.size() && profiles.entries[activeProfile].ultra;
+}
 UInt64 lastBusyCheck = 0, fallbackSince = 0;
 unsigned consecutive = 0;
 AudioDeviceID monitored = 0;
@@ -48,13 +56,15 @@ AudioStreamID stream = 0;
 void scan();
 void tick();
 OSStatus change(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *);
-void arm(bool value) {
-    if (value == clockArmed)
+void arm(bool value, unsigned period = 100) {
+    const unsigned requested = value ? period : 0;
+    if (requested == clockPeriod)
         return;
-    clockArmed = value;
+    clockPeriod = requested;
+    const uint64_t delay = requested * NSEC_PER_MSEC;
     dispatch_source_set_timer(
-        watchdog, value ? dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC) : DISPATCH_TIME_FOREVER,
-        value ? 100 * NSEC_PER_MSEC : DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
+        watchdog, value ? dispatch_time(DISPATCH_TIME_NOW, delay) : DISPATCH_TIME_FOREVER,
+        value ? delay : DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
 }
 UInt64 now() { return AudioGetCurrentHostTime(); }
 UInt64 ms(UInt64 n) { return AudioConvertNanosToHostTime(n * 1000000ULL); }
@@ -159,6 +169,32 @@ AudioDeviceID virtualDevice() {
     return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof(uid), &uid, &size, &id) == noErr
                ? id
                : 0;
+}
+bool selectedOutput() {
+    AudioDeviceID out = 0;
+    return mi::read(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, out) &&
+           out && out == virtualDevice();
+}
+// Only an actual switch to our endpoint predicts use. Opening Settings,
+// enumerating devices or adding a client alone must not start the HDMI clock.
+OSStatus routeChanged(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *) {
+    dispatch_async(control, ^{
+      if (!routeObserverReady || !target || !profileReady())
+          return;
+      const UInt64 serial = ++routeSerial, epoch = generationID;
+      // Coalesce default changes while HAL publishes/removes endpoints.
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), control, ^{
+        if (serial != routeSerial || epoch != generationID || !target || !profileReady())
+            return;
+        const bool selected = selectedOutput();
+        if (selected && !defaultRoute && !proc)
+            standby.routeSelected(now() / ms(1));
+        defaultRoute = selected;
+        checkRouteAt = now() + ms(2000);
+        tick();
+      });
+    });
+    return noErr;
 }
 bool suitable(AudioDeviceID id) {
     UInt32 alive = 0;
@@ -388,7 +424,8 @@ void halt(bool drained = false) {
         receiver::reset();
     }
     arm(false);
-    stopAt = lastPaceCheck = 0;
+    standby = {};
+    checkRouteAt = stopAt = lastPaceCheck = 0;
     retryAt = 0;
 }
 void releaseSource() {
@@ -598,8 +635,11 @@ void tick() {
     if (!target || !profileReady())
         return;
     auto t = now();
+    const auto millis = t / ms(1);
     if (shared->running.load()) {
-        if (stopAt && proc)
+        const bool resume = !standby.playing && proc;
+        standby.play(millis, shared->write.load(), shared->queued());
+        if (resume)
             manageMixer(true);
         stopAt = 0;
         arm(true);
@@ -643,26 +683,52 @@ void tick() {
                 shared->protect.store(false, std::memory_order_release);
         }
     } else {
-        leaveMixer();
-        if (!proc && shared->queued() && !stopAt && t >= retryAt) {
-            arm(true);
-            start();
+        if (standby.playing || paceDevice || witness)
+            leaveMixer();
+        standby.stop(millis, shared->write.load());
+        // Never resolve the default role while Core Audio bootstraps its
+        // plug-in list. Normal playback and tail drainage need no role read.
+        const bool wantStandby = standby.hold(millis, true, ultra());
+        if (routeObserverReady && wantStandby && t >= checkRouteAt) {
+            defaultRoute = selectedOutput();
+            checkRouteAt = t + ms(2000);
         }
-        if (!proc && !shared->queued())
-            arm(false);
-        if (proc) {
-            if (!stopAt)
-                stopAt = now() + ms(800);
-            if (now() >= stopAt && !shared->running) {
-                // An unusually deep cold wake can exceed the idle grace
-                // period. Allow the tail to drain, with a bounded timeout.
-                const bool empty = !shared->queued();
-                if (empty || now() - stopAt > ms(1200)) {
-                    halt(empty);
-                    if (shared->running || shared->queued())
-                        arm(true);
-                }
-            }
+        const bool keep = routeObserverReady && wantStandby && defaultRoute;
+        if (!proc && (shared->queued() || keep) && t >= retryAt)
+            start();
+        if (!proc) {
+            arm(shared->queued() || (keep && retryAt), 500);
+            return;
+        }
+        // A clock that stopped during sleep is not a warm endpoint.
+        if (now() > receiver::lastCallback.load() + ms(1800)) {
+            halt(true);
+            scan();
+            retryAt = now() + ms(1500);
+            if (target)
+                arm(true, 500);
+            return;
+        }
+        if (shared->running.load()) {
+            arm(true);
+            return; // A wake can race the synchronous physical start.
+        }
+        if (keep) {
+            stopAt = 0;
+            // The XPC start signal resumes the fast watchdog immediately.
+            // Use a coarse health check until close to the release deadline.
+            arm(true, ultra() || standby.until > millis + 1100 ? 1000 : 100);
+            return;
+        }
+        if (!stopAt)
+            stopAt = now() + ms(1200);
+        const bool empty = !shared->queued();
+        if (empty || now() >= stopAt) {
+            halt(empty);
+            if (shared->running || shared->queued())
+                arm(true);
+        } else {
+            arm(true);
         }
     }
 }
@@ -691,6 +757,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
     else if (apply) {
         auto modeField = xpc_dictionary_get_value(msg, "mode");
         auto autoField = xpc_dictionary_get_value(msg, "autoSwitch");
+        auto ultraField = xpc_dictionary_get_value(msg, "ultra");
         auto mode = xpc_dictionary_get_uint64(msg, "mode");
         auto devices = mi::displayDevices(true);
         const auto id = setup::resolve(devices, msg);
@@ -702,6 +769,8 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
         if (byKey && (!xpc_dictionary_get_value(msg, "policy") || !salt || saltSize != session.size() ||
                       std::memcmp(salt, session.data(), session.size())))
             error = "设备列表已过期，请刷新后重新选择。";
+        else if (ultraField && (!byKey || xpc_get_type(ultraField) != XPC_TYPE_BOOL))
+            error = "启动方式无效，请重新选择。";
         else if (!modeField || xpc_get_type(modeField) != XPC_TYPE_UINT64 || !setup::allowedMode(mode) ||
             (autoField && xpc_get_type(autoField) != XPC_TYPE_BOOL))
             error = "缓冲或自动切换设置无效，请重新选择。";
@@ -732,6 +801,8 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
                 p.limit(UInt32(xpc_uint64_get_value(capField)));
             } else if (autoField)
                 p.policy = xpc_bool_get_value(autoField) ? setup::onConnect : setup::manual;
+            if (ultraField)
+                p.ultra = xpc_bool_get_value(ultraField);
             p.binding.mode = UInt32(mode);
             p.binding.autoSwitch = p.policy != setup::manual;
             auto next = profiles;
@@ -771,6 +842,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
     else {
         xpc_dictionary_set_uint64(reply, "id", target);
         xpc_dictionary_set_uint64(reply, "mode", config.mode);
+        xpc_dictionary_set_bool(reply, "ultra", ultra());
         xpc_dictionary_set_bool(reply, "configured", config.configured());
         xpc_dictionary_set_bool(reply, "autoSwitch", config.autoSwitch != 0);
         xpc_dictionary_set_bool(reply, "driverReady", source && shared && !parkToken && (!target || profileReady()));
@@ -780,6 +852,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             auto item = xpc_dictionary_create_empty();
             xpc_dictionary_set_string(item, "key", setup::deviceKey(p.binding.uid, session).c_str());
             xpc_dictionary_set_uint64(item, "mode", p.binding.mode);
+            xpc_dictionary_set_bool(item, "ultra", p.ultra);
             xpc_dictionary_set_uint64(item, "policy", p.policy);
             xpc_dictionary_set_bool(item, "protect", p.protect);
             xpc_dictionary_set_uint64(item, "cap", p.cap);
@@ -808,6 +881,9 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             snprintf(state, sizeof(state), "音频设备返回错误 %d，请检查输出。", shared->error.load());
         else if (!profileReady())
             snprintf(state, sizeof(state), "正在恢复显示器的音量和静音设置。");
+        else if (shared->active && !shared->running && !shared->queued())
+            snprintf(state, sizeof(state), "%s · 输出已预热 · %u 帧", ultra() ? "超低延迟" : "智能保活",
+                     shared->actual.load());
         else if (shared->active) {
             const auto applied = shared->applied.load();
             const auto input = shared->width.load(), output = shared->actual.load();
@@ -993,6 +1069,14 @@ int main() {
       AudioObjectPropertyAddress a{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, 0};
       AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, change, nullptr);
       scan();
+      // No synchronous default-device lookup on service launch. A later
+      // listener handles explicit changes, including manual output selection.
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), control, ^{
+        routeObserverReady = true;
+        listen(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, true, routeChanged);
+        if (target && profileReady() && ultra())
+            tick();
+      });
     });
     dispatch_main();
 }

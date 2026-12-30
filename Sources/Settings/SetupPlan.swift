@@ -6,6 +6,11 @@ struct DisplayPreset: Equatable, Sendable {
     var policy = 1
     var protect = true
     var cap = 100
+    var ultra = false
+
+    func arguments(for key: String) -> [String] {
+        ["apply-key", key, String(mode), String(policy), protect ? "1" : "0", String(cap), ultra ? "1" : "0"]
+    }
 
     var valid: Bool {
         [0, 128, 256].contains(mode) && (0...2).contains(policy) && (1...100).contains(cap)
@@ -28,9 +33,10 @@ struct Snapshot: Codable, Sendable {
         var remembered = false
         var volume = 0.0
         var muted = false
+        var ultra: Bool? // Older displayctl snapshots lack the field.
 
         var preset: DisplayPreset {
-            DisplayPreset(mode: mode, policy: policy, protect: protect, cap: cap)
+            DisplayPreset(mode: mode, policy: policy, protect: protect, cap: cap, ultra: ultra ?? false)
         }
 
         // AudioObjectIDs belong to a process. A new displayctl invocation can

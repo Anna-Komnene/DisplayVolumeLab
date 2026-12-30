@@ -64,6 +64,9 @@ Version 0.6.1 guards stereo cycle matching, adds fractional clock correction
 and cold-onset smoothing, and revises HDMI startup and tail drainage.
 Sources/Relay/Timing.h is an original contribution under LicenseRef-MITNC-1.1.
 
+Version 0.6.2 adds per-display adaptive standby and optional prewarming,
+a silent standby fast path, and temporary reserve on mixer restarts.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

@@ -35,6 +35,23 @@ int main() {
     const auto data = store.encode();
     auto copy = Profiles::parse(data);
     assert(copy && copy->entries.size() == 3 && copy->encode() == data);
+    assert(data.size() == sizeof(ProfileHeader) + 3 * oldSize);
+    for (const auto &entry : copy->entries)
+        assert(!entry.ultra);
+    copy->entries[1].ultra = 1;
+    const auto extended = copy->encode();
+    assert(extended.size() == sizeof(ProfileHeader) + 3 * sizeof(Profile));
+    auto withUltra = Profiles::parse(extended);
+    assert(withUltra && withUltra->lookup(b.uid)->ultra && !withUltra->lookup(a.uid)->ultra);
+    assert(withUltra->encode() == extended);
+    auto malformed = extended;
+    malformed[sizeof(ProfileHeader) + oldSize] = 2;
+    assert(!Profiles::parse(malformed));
+    assert(!Profiles::parse({extended.data(), data.size()}));
+    withUltra->entries[0].ultra = 2;
+    assert(withUltra->encode().empty());
+    copy->entries[1].ultra = 0;
+    assert(copy->encode() == data);
     assert(copy->lookup(a.uid)->binding.mode == 128 && !copy->lookup(a.uid)->muted);
     auto second = copy->lookup(b.uid);
     assert(second && second->muted && second->cap == 50 && second->right == .5f && second->leftRatio == .5f);
@@ -60,7 +77,7 @@ int main() {
     bad.push_back(0);
     assert(!Profiles::parse(bad));
     bad = data;
-    std::memcpy(bad.data() + sizeof(ProfileHeader), &store.entries[0], sizeof(Profile));
+    std::memcpy(bad.data() + sizeof(ProfileHeader), &store.entries[0], oldSize);
     assert(!Profiles::parse(bad)); // duplicate a
     for (UInt32 cap : {0U, 101U, 0xffffffffU}) {
         p.cap = cap;

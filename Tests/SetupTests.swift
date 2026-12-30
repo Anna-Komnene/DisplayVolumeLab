@@ -23,6 +23,28 @@ enum Test {
         let initial = state([old], ready: false)
         let decoded = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(initial))
         let first = SetupPlan(decoded)
+        // Older snapshots omit ultra entirely. Distinguish that from an
+        // incorrectly typed field and keep the buffer independent of startup.
+        precondition(decoded.devices[0].ultra == nil && !first.preset.ultra)
+        precondition(first.preset.arguments(for: "key") == ["apply-key", "key", "0", "1", "1", "100", "0"])
+        var boot = old
+        boot.ultra = true
+        let savedBoot = state([boot], saved: true)
+        let roundTrip = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(savedBoot))
+        var startup = SetupPlan(roundTrip)
+        precondition(startup.preset.ultra && !startup.changed && startup.preset.mode == 0)
+        precondition(startup.preset.arguments(for: "key") == ["apply-key", "key", "0", "1", "1", "100", "1"])
+        startup.preset.mode = 256
+        precondition(startup.preset.ultra && startup.canSave)
+        startup.preset.mode = 0
+        startup.preset.ultra = false
+        precondition(startup.canSave && !startup.saved(in: savedBoot))
+        precondition(startup.saved(in: state([old], saved: true)))
+        precondition(!startup.mayApply(to: state([old], saved: true)))
+        var invalid = try JSONSerialization.jsonObject(with: JSONEncoder().encode(boot)) as! [String: Any]
+        invalid["ultra"] = "false"
+        let invalidData = try JSONSerialization.data(withJSONObject: invalid)
+        precondition((try? JSONDecoder().decode(Snapshot.Device.self, from: invalidData)) == nil)
         precondition(first.canSave && first.selected == old.key && !first.ready)
         precondition(first.mayApply(to: initial))
         precondition(!first.mayApply(to: state([old], playing: true)))
@@ -67,6 +89,7 @@ enum Test {
         profiled.cap = 59
         profiled.protect = false
         profiled.muted = true
+        profiled.ultra = true
         profiled.volume = 0.43
         let profiles = state([old, profiled], saved: true)
         var custom = SetupPlan(profiles)
@@ -78,9 +101,9 @@ enum Test {
         custom = SetupPlan(profiles, keeping: custom)
         precondition(custom.preset.cap == 70)
         custom.selected = old.key
-        precondition(custom.preset.cap == 20 && !custom.changesTarget)
+        precondition(custom.preset.cap == 20 && !custom.preset.ultra && !custom.changesTarget)
         custom.selected = profiled.key
-        precondition(custom.preset.cap == 70 && custom.preset.policy == 2)
+        precondition(custom.preset.cap == 70 && custom.preset.policy == 2 && custom.preset.ultra)
         profiled.cap = 35
         let conflict = state([old, profiled], saved: true)
         precondition(!custom.mayApply(to: conflict))
@@ -102,7 +125,7 @@ enum Test {
         precondition(!routing.canResolveTarget)
         routing.challenge = "1234"
         precondition(!routing.canResolveTarget)
-        print("PASS per-display presets, policy, volume limits and key validation")
+        print("PASS per-display presets, startup mode, legacy JSON, policy, volume limits and key validation")
         print("PASS first run, device identity, saved settings, routing consent, hot-plug races and active audio")
     }
 }

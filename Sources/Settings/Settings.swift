@@ -76,8 +76,7 @@ protocol SetupIO: Sendable {
 private struct SystemIO: SetupIO {
     func list() async throws -> Snapshot { try await Control.list() }
     func save(_ key: String, _ preset: DisplayPreset) async throws {
-        _ = try await Control.run(["apply-key", key, String(preset.mode), String(preset.policy),
-                                   preset.protect ? "1" : "0", String(preset.cap)])
+        _ = try await Control.run(preset.arguments(for: key))
     }
     func wake() async { _ = try? await Control.run(["wake"]) }
     func current() async -> OutputRoute { await Task.detached { OutputRoute.read() }.value }
@@ -351,10 +350,12 @@ final class SetupModel: ObservableObject {
 }
 
 struct Panel<Content: View>: View {
+    var compact = false
     @ViewBuilder let content: () -> Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .padding(15)
+        VStack(alignment: .leading, spacing: compact ? 7 : 10, content: content)
+            .padding(.horizontal, 15)
+            .padding(.vertical, compact ? 11 : 15)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.83), in: .rect(cornerRadius: 15))
             .overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary.opacity(0.09)))
@@ -495,7 +496,7 @@ struct SetupView: View {
 
     @ViewBuilder private func settings(_ plan: SetupPlan) -> some View {
         let snap = plan.snapshot
-        Panel {
+        Panel(compact: model.showAdvanced) {
             HStack {
                 section("目标显示器", "display")
                 Spacer()
@@ -551,7 +552,7 @@ struct SetupView: View {
             }
         }
         if plan.device != nil {
-            Panel {
+            Panel(compact: model.showAdvanced) {
                 HStack(spacing: 14) {
                     section("接管策略", "arrow.triangle.swap")
                     Picker("接管策略", selection: setting(\.policy)) {
@@ -576,7 +577,9 @@ struct SetupView: View {
                     HStack {
                         Text("高级设置").font(.headline)
                         Spacer()
-                        Text(plan.preset.mode == 0 ? "系统默认缓冲" : "音频缓冲 · \(plan.preset.mode) 帧")
+                        let startup = plan.preset.ultra ? "超低延迟" : "智能保活"
+                        let buffer = plan.preset.mode == 0 ? "系统默认缓冲" : "\(plan.preset.mode) 帧缓冲"
+                        Text("\(startup) · \(buffer)")
                             .foregroundStyle(.secondary).font(.callout)
                     }
                 }
@@ -593,11 +596,25 @@ struct SetupView: View {
     }
     private func audioModes(_ plan: SetupPlan) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("音频缓冲", selection: setting(\.mode)) {
-                Text("系统默认").tag(0)
-                Text("均衡 · 256 帧").tag(256)
-                Text("低延迟 · 128 帧").tag(128)
-            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("音频缓冲")
+            HStack(spacing: 14) {
+                Text("启动方式").fontWeight(.medium)
+                Picker("启动方式", selection: setting(\.ultra)) {
+                    Text("智能保活").tag(false)
+                    Text("超低延迟").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("启动方式")
+            }
+            Text(plan.preset.ultra
+                ? "本屏虚拟输出为系统默认时，音频链路持续就绪，会增加耗电。"
+                : "停止播放后最多保活 15 秒，减少再次播放时的等待。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 14) {
+                Text("音频缓冲").fontWeight(.medium)
+                Picker("音频缓冲", selection: setting(\.mode)) {
+                    Text("系统默认").tag(0)
+                    Text("均衡 · 256 帧").tag(256)
+                    Text("低延迟 · 128 帧").tag(128)
+                }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("音频缓冲")
+            }
             Group {
                 switch plan.preset.mode {
                 case 128: Text("出现欠载会尝试退回 256 帧。可能影响共用设备的其他应用。")
@@ -632,7 +649,7 @@ struct SetupView: View {
         }
     }
     private func check(_ r: OutputRoute) -> some View {
-        Panel {
+        Panel(compact: model.showAdvanced) {
             HStack {
                 Label(model.verified ? "检测到音量变化" : "系统音量", systemImage: model.verified
                       ? "checkmark.circle.fill" : (r.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"))

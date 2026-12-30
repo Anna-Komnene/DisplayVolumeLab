@@ -12,14 +12,17 @@ struct RenderSetup {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
-        for name in ["start","ready","choose","empty","format","error","missing","playing","ready-dark","switch","advanced","muted","long"] {
+        for name in ["start","ready","choose","empty","format","error","missing","playing","ready-dark",
+                     "switch","advanced","muted","long","ultra","ultra-dark","ultra-edit"] {
             let configured = ["ready","ready-dark","missing","playing","switch","advanced","muted"].contains(name)
+                || name.hasPrefix("ultra")
             let active = configured && name != "missing"
             let first = Snapshot.Device(id: 22, name: name == "long" ? String(repeating: "Studio Monitor ", count: 16) : "Studio Monitor", transport: "HDMI",
                                         compatible: name != "format", selected: configured && active,
                                         reason: name == "format" ? "请将采样率设为 48,000 Hz。" : "",
                                         key: "display-a", cap: active ? 80 : 100, mode: active ? 128 : 0,
-                                        remembered: active, volume: 0.45, muted: name == "muted")
+                                        remembered: active, volume: 0.45, muted: name == "muted",
+                                        ultra: name == "ultra" || name == "ultra-dark")
             let second = Snapshot.Device(id: 25, name: "Desk Display", transport: "DisplayPort",
                                          compatible: true, selected: false, reason: "", key: "display-b",
                                          policy: 2, cap: 70, mode: 256, remembered: true, volume: 0.35, muted: true)
@@ -34,7 +37,8 @@ struct RenderSetup {
                 model.plan = SetupPlan(state)
                 if name == "playing" { model.edit { $0.preset.mode = 256 } }
                 if name == "switch" { model.edit { $0.selected = second.key } }
-                model.showAdvanced = name == "advanced"
+                if name == "ultra-edit" { model.edit { $0.preset.ultra = true } }
+                model.showAdvanced = name == "advanced" || name.hasPrefix("ultra")
                 model.route = OutputRoute(isActive: active, canRestore: active,
                                           currentName: active ? "Display Volume Lab" : "Mac 扬声器",
                                           restoreName: "Mac 扬声器", volume: active ? 0.45 : nil, muted: name == "muted")

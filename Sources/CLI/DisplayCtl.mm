@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <dispatch/dispatch.h>
 #include <xpc/xpc.h>
 #include <notify.h>
@@ -50,6 +51,7 @@ NSString *textField(xpc_object_t object, const char *name, NSString *fallback) {
 
 struct Options {
     UInt32 policy = 0, protect = 0, cap = 0;
+    std::optional<bool> ultra; // Missing on pre-0.6.2 commands. Preserve the stored choice.
     setup::Challenge session{};
 };
 
@@ -82,6 +84,8 @@ xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int au
             xpc_dictionary_set_uint64(message, "policy", options->policy);
             xpc_dictionary_set_bool(message, "protect", options->protect);
             xpc_dictionary_set_uint64(message, "cap", options->cap);
+            if (options->ultra.has_value())
+                xpc_dictionary_set_bool(message, "ultra", *options->ultra);
             xpc_dictionary_set_data(message, "session", options->session.data(), options->session.size());
         }
         if (autoSwitch >= 0)
@@ -107,7 +111,7 @@ int list(xpc_object_t response) {
     setup::Challenge salt;
     auto saved = xpc_dictionary_get_array(response, "profiles");
     if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured"))
-        return fail(@"转发服务版本过旧，请完整安装 0.6.1 或更新版本，重启 Mac 后刷新。");
+        return fail(@"转发服务版本过旧，请完整安装 0.6.2 或更新版本，重启 Mac 后刷新。");
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
     const auto mode = xpc_dictionary_get_uint64(response, "mode");
@@ -128,6 +132,13 @@ int list(xpc_object_t response) {
                 break;
             }
         }
+        auto ultra = preset ? xpc_dictionary_get_value(preset, "ultra") : nullptr;
+        if (ultra && xpc_get_type(ultra) != XPC_TYPE_BOOL)
+            return fail(@"启动方式无效，请检查转发服务版本。");
+        // A missing XPC double is NaN, which NSJSONSerialization rejects with an exception.
+        const double volume = preset ? xpc_dictionary_get_double(preset, "volume") : .25;
+        if (!std::isfinite(volume) || volume < 0 || volume > 1)
+            return fail(@"预设音量无效，请刷新后重试。");
         [choices addObject:@{
             @"key" : [NSString stringWithUTF8String:key.c_str()],
             @"remembered" : @(preset != nullptr),
@@ -135,7 +146,8 @@ int list(xpc_object_t response) {
             @"protect" : @(preset ? xpc_dictionary_get_bool(preset, "protect") : true),
             @"cap" : @(preset ? xpc_dictionary_get_uint64(preset, "cap") : 100),
             @"mode" : @(preset ? xpc_dictionary_get_uint64(preset, "mode") : 0),
-            @"volume" : @(preset ? xpc_dictionary_get_double(preset, "volume") : .25),
+            @"ultra" : @(ultra && xpc_bool_get_value(ultra)),
+            @"volume" : @(volume),
             @"muted" : @(preset && xpc_dictionary_get_bool(preset, "muted")),
             @"id" : @(device.id),
             @"transport" : device.transport == kAudioDeviceTransportTypeHDMI ? @"HDMI" : @"DisplayPort",
@@ -172,21 +184,34 @@ int main(int argc, const char **argv) {
         const bool apply = (argc == 4 || argc == 5) && std::strcmp(argv[1], "apply") == 0;
         const bool query = argc == 2 && std::strcmp(argv[1], "list") == 0;
         UInt32 target = 0, mode = 0, automatic = 0;
-        const bool byKey = argc == 7 && !std::strcmp(argv[1], "apply-key");
+        const bool byKey = (argc == 7 || argc == 8) && !std::strcmp(argv[1], "apply-key");
         Options opts;
         if ((!query && !apply && !standby && !byKey) ||
             (byKey && (std::strlen(argv[2]) != 64 || !parseNumber(argv[3], mode) ||
                        !parseNumber(argv[4], opts.policy) || !parseNumber(argv[5], opts.protect) ||
                        opts.protect > 1 || !parseNumber(argv[6], opts.cap) ||
+                       (argc == 8 && std::strcmp(argv[7], "0") && std::strcmp(argv[7], "1")) ||
                        !setup::options(mode, opts.policy, opts.cap))) ||
             (apply && (!parseNumber(argv[2], target) || !target || !parseNumber(argv[3], mode) ||
                        !setup::allowedMode(mode) ||
                        (argc == 5 && (!parseNumber(argv[4], automatic) || automatic > 1)))))
-            return fail(@"用法  displayctl list  或  displayctl apply <设备编号> <0|128|256> [0|1]", 64);
+            return fail(@"用法  displayctl list\n"
+                        @"      displayctl apply <设备编号> <0|128|256> [0|1]\n"
+                        @"      displayctl apply-key <key> <缓冲> <策略> <耳机保护> <上限> [超低延迟 0|1]", 64);
         mi::Candidate selected;
         if (apply || byKey) {
-            if (byKey && !challenge(send(nullptr, 0, false, -1), opts.session))
-                return fail(@"服务未就绪，请重新检测。");
+            if (byKey) {
+                auto state = send(nullptr, 0, false, -1);
+                if (!challenge(state, opts.session))
+                    return fail(@"服务未就绪，请重新检测。");
+                if (argc == 8) {
+                    // Avoid partially applying a profile on an older relay that ignores ultra.
+                    auto supported = xpc_dictionary_get_value(state, "ultra");
+                    if (!supported || xpc_get_type(supported) != XPC_TYPE_BOOL)
+                        return fail(@"转发服务不支持启动方式，请完整更新后重启 Mac。");
+                    opts.ultra = argv[7][0] == '1';
+                }
+            }
             auto devices = mi::displayDevices(true);
             if (byKey) {
                 target = setup::unique(devices, [&](std::string_view uid) {

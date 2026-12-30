@@ -231,6 +231,6 @@ inline void push(const float *data, UInt32 frames) {
 inline CFStringRef copyStatus() {
     if (ch)
         return ch->status(available());
-    return CFStringCreateCopy(nullptr, CFSTR("version=0.6.1,available=no,published=no,error=noMemory"));
+    return CFStringCreateCopy(nullptr, CFSTR("version=0.6.2,available=no,published=no,error=noMemory"));
 }
 } // namespace bridge
