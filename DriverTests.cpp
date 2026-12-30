@@ -48,9 +48,33 @@ inline void simulate(bool b) {
 
 using Host = AudioServerPlugInHostRef;
 std::atomic<unsigned> changes{0};
+static unsigned mainCalls, leftCalls, rightCalls, muteCalls;
+template <typename T> T get(AudioObjectID d, AudioObjectPropertySelector k);
 static const AudioServerPlugInHostInterface mockHost{
     [](Host, AudioObjectID object, UInt32 count, const AudioObjectPropertyAddress *a) -> OSStatus {
-        assert(count == 1 && a && object);
+        assert(a && object);
+        if (IsVolume(object)) {
+            assert(count == 2 && a[0].mSelector == kAudioLevelControlPropertyScalarValue &&
+                   a[1].mSelector == kAudioLevelControlPropertyDecibelValue);
+            for (unsigned i = 0; i < count; ++i)
+                assert(a[i].mScope == kAudioObjectPropertyScopeGlobal &&
+                       a[i].mElement == kAudioObjectPropertyElementMain);
+            // Synchronous reads from the host must already see the new value.
+            const bool left = object == kObjectIDVolumeLeft;
+            const bool main = object == kObjectIDVolumeMain;
+            const float l = bridge::channel.left.load(), r = bridge::channel.right.load();
+            const float value = main ? std::max(l, r) : (left ? l : r);
+            assert(get<Float32>(object, a[0].mSelector) == value);
+            assert(get<Float32>(object, a[1].mSelector) == ScalarToDB(value));
+            ++(main ? mainCalls : (left ? leftCalls : rightCalls));
+            return noErr;
+        }
+        assert(count == 1);
+        if (object == kObjectIDMute) {
+            assert(a->mSelector == kAudioBooleanControlPropertyValue);
+            assert(get<UInt32>(object, a->mSelector) == UInt32(bridge::channel.mute.load()));
+            ++muteCalls;
+        }
         if (object == kObjectIDPlugIn && a->mSelector == kAudioPlugInPropertyDeviceList) {
             UInt32 bytes = 0;
             assert(GetPropertyDataSize(gDriverRef, object, 0, a, 0, nullptr, &bytes) == 0);
@@ -111,7 +135,7 @@ int main() {
     auto info = get<AudioServerPlugInCustomPropertyInfo>(dev, kAudioObjectPropertyCustomPropertyInfoList);
     assert(info.mSelector == 'stat');
     auto stat = get<CFStringRef>(dev, 'stat');
-    assert(CFStringFind(stat, CFSTR("version=0.5.1"), 0).location != kCFNotFound);
+    assert(CFStringFind(stat, CFSTR("version=0.5.2"), 0).location != kCFNotFound);
     CFRelease(stat);
     for (auto k : {'tgud', 'rset', 'bfsz'}) {
         auto a = MakeAddress(k);
@@ -122,6 +146,22 @@ int main() {
     assert(put(dev, kAudioDevicePropertyBufferFrameSize, 128u) == 0);
     assert(put(dev, kAudioDevicePropertyNominalSampleRate, 44100.) != 0);
     assert(put(dev, kAudioDevicePropertyNominalSampleRate, 48000.) == 0);
+    constexpr auto mainID = kObjectIDVolumeMain;
+    constexpr auto scalar = kAudioLevelControlPropertyScalarValue;
+    constexpr auto db = kAudioLevelControlPropertyDecibelValue;
+    assert(get<UInt32>(mainID, kAudioObjectPropertyClass) == kAudioVolumeControlClassID);
+    assert(get<UInt32>(mainID, kAudioControlPropertyScope) == kAudioObjectPropertyScopeOutput);
+    assert(get<UInt32>(mainID, kAudioControlPropertyElement) == kAudioObjectPropertyElementMain);
+    assert(get<Float32>(mainID, scalar) == .25f);
+    for (Key key : {Key(kAudioObjectPropertyOwnedObjects), Key(kAudioObjectPropertyControlList)}) {
+        auto addr = MakeAddress(key);
+        AudioObjectID ids[5]{};
+        UInt32 n = 0;
+        assert(GetPropertyData(dr, dev, 0, &addr, 0, nullptr, sizeof(ids), &n, ids) == 0);
+        assert(n == (key == kAudioObjectPropertyOwnedObjects ? 5 : 4) * sizeof(ID));
+        for (auto id : {mainID, kObjectIDVolumeLeft, kObjectIDVolumeRight, kObjectIDMute})
+            assert(std::count(ids, ids + n / sizeof(ID), id) == 1);
+    }
     assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue, .5f) == 0);
     assert(bridge::channel.left == .5f && bridge::channel.right == .25f);
     assert(put(kObjectIDVolumeRight, kAudioLevelControlPropertyDecibelValue, -20.f) == 0);
@@ -129,8 +169,55 @@ int main() {
     assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue, NAN) != 0);
     assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 1u) == 0);
     assert(bridge::channel.mute);
+    assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 2u) == 0);
+    assert(put(kObjectIDVolumeRight, kAudioLevelControlPropertyDecibelValue, -20.f) == 0);
     assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0);
     assert(!bridge::channel.mute);
+    assert(leftCalls == 1 && rightCalls == 1 && muteCalls == 2);
+    const auto before = bridge::changes.load();
+    // Replay two identical stereo passes and a redundant unmute per wheel step.
+    for (unsigned i = 0; i < 64; ++i) {
+        const float level = i % 2 ? .3125f : .25f;
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue, level) == 0);
+            assert(put(kObjectIDVolumeRight, kAudioLevelControlPropertyScalarValue, level) == 0);
+        }
+        assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0);
+        assert(bridge::channel.left == level && bridge::channel.right == level && !bridge::channel.mute);
+    }
+    assert(leftCalls == 65 && rightCalls == 65 && muteCalls == 2 && bridge::changes == before + 128);
+    assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue, 1.2f) == 0);
+    assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyDecibelValue, 0.f) == 0);
+    assert(put(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue, std::nextafter(1.f, 0.f)) == 0);
+    assert(leftCalls == 67 && rightCalls == 65);
+    std::puts("PASS stereo volume notifications, redundant mute, exact changes and host readback.");
+    // One main write updates both channels once. A repeated main write
+    // and an unchanged mute must not produce additional notifications.
+    assert(put(kObjectIDVolumeLeft, scalar, .5f) == 0);
+    assert(put(kObjectIDVolumeRight, scalar, .25f) == 0);
+    const auto oldMain = mainCalls, oldLeft = leftCalls, oldRight = rightCalls;
+    const auto oldChanges = bridge::changes.load();
+    for (unsigned i = 0; i < 256; ++i) {
+        const float level = i % 2 ? .3125f : .25f;
+        assert(put(mainID, scalar, level) == 0);
+        assert(put(mainID, scalar, level) == 0);
+        assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0);
+        assert(bridge::channel.left == level && bridge::channel.right == level * .5f);
+    }
+    assert(mainCalls == oldMain + 256 && leftCalls == oldLeft + 256 && rightCalls == oldRight + 256);
+    assert(bridge::changes == oldChanges + 256 && muteCalls == 2);
+    assert(put(mainID, scalar, NAN) != 0 && put(mainID, db, INFINITY) != 0);
+    assert(put(mainID, scalar, -2.f) == 0 && !bridge::channel.left && !bridge::channel.right);
+    assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 1u) == 0);
+    assert(put(mainID, db, 12.f) == 0 && bridge::channel.mute);
+    assert(bridge::channel.left == 1.f && bridge::channel.right == .5f);
+    assert(put(kObjectIDVolumeLeft, scalar, 0.f) == 0 && get<Float32>(mainID, scalar) == .5f);
+    assert(put(mainID, scalar, 0.f) == 0 && put(mainID, scalar, .75f) == 0);
+    assert(!bridge::channel.left && bridge::channel.right == .75f);
+    assert(put(kObjectIDVolumeLeft, scalar, .75f) == 0);
+    assert(put(mainID, scalar, .25f) == 0 && bridge::channel.left == .25f && bridge::channel.right == .25f);
+    assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0);
+    std::puts("PASS linked main, balance through zero, mute, dB, repeated control writes and object lists.");
     assert(StartIO(dr, dev, 1) == 0);
     assert(StartIO(dr, dev, 2) == 0 && bridge::starts == 1);
     double sample;
@@ -251,7 +338,7 @@ int main() {
                        kPropertyStatus};
     unsigned visited = 0;
     for (auto key : all)
-        for (auto object : {1u, 2u, 3u, 4u, 5u, 6u, 7u})
+        for (auto object : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u})
             for (auto scope : {kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
                                kAudioObjectPropertyScopeGlobal}) {
                 auto a = MakeAddress(key, scope);

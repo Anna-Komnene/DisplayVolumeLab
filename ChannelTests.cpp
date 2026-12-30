@@ -43,7 +43,7 @@ int main() {
         w->store(signal.data(), 512);
     assert(w->queued() == limit && w->dropped.load() == 51200 - limit);
     auto s = w->status(true);
-    assert(CFStringFind(s, CFSTR("version=0.5.1"), 0).location != kCFNotFound);
+    assert(CFStringFind(s, CFSTR("version=0.5.2"), 0).location != kCFNotFound);
     CFRelease(s);
     receiver::shared = nullptr;
     munmap(p, bytes);

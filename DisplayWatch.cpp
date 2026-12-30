@@ -2,13 +2,12 @@
 // One user-session invocation per attachment. No audio stream or persistent
 // observer. A notifyd event only wakes us; the system relay must authorize the
 // current physical ID exactly once. This also covers launch at user login.
-#include "MiTarget.h"
+#include "ClientTarget.h"
 #include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <dispatch/dispatch.h>
-#include <memory>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
@@ -48,7 +47,7 @@ bool compatible(AudioDeviceID id) {
            mi::supportsStereo(id);
 }
 struct Pair {
-    AudioDeviceID output = 0, target = 0;
+    AudioDeviceID output = 0, target = 0, relayTarget = 0;
     bool operator==(const Pair &) const = default;
 };
 Pair online() {
@@ -58,7 +57,7 @@ Pair online() {
     const auto status = "," + mi::stringProperty(v, 'stat') + ",";
     constexpr std::string_view key = ",targetID=";
     auto pos = status.find(key);
-    if (pos == std::string::npos || status.find(",version=0.5.1,") == std::string::npos ||
+    if (pos == std::string::npos || status.find(",version=0.5.2,") == std::string::npos ||
         status.find(",published=yes,") == std::string::npos ||
         status.find(",available=yes,") == std::string::npos)
         return {};
@@ -66,37 +65,16 @@ Pair online() {
     AudioDeviceID target = 0;
     auto end = status.data() + status.find(',', pos);
     auto r = std::from_chars(status.data() + pos, end, target);
-    if (r.ec != std::errc{} || r.ptr != end || !target || target == v || !mi::identify(target, false).id ||
-        !compatible(target) || !compatible(v))
+    if (r.ec != std::errc{} || r.ptr != end || !target)
         return {};
-    return {v, target};
+    auto binding = setup::currentTarget(target);
+    if (!binding.local || binding.local == v || !compatible(binding.local) || !compatible(v))
+        return {};
+    return {v, binding.local, binding.remote};
 }
-bool claim(AudioDeviceID physical) {
-    auto q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    auto peer = xpc_connection_create_mach_service("local.displayvolumelab.Relay", q,
-                                                   XPC_CONNECTION_MACH_SERVICE_PRIVILEGED);
-    if (!peer)
-        return false;
-    struct Reply {
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        bool ok = false;
-        ~Reply() { dispatch_release(done); }
-    };
-    auto reply = std::make_shared<Reply>();
-    xpc_connection_set_event_handler(peer, ^(xpc_object_t) {});
-    xpc_connection_activate(peer);
-    auto request = xpc_dictionary_create_empty();
-    xpc_dictionary_set_string(request, "op", "claimRoute");
-    xpc_dictionary_set_uint64(request, "id", physical);
-    xpc_connection_send_message_with_reply(peer, request, q, ^(xpc_object_t response) {
-      reply->ok = xpc_get_type(response) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_bool(response, "ok");
-      dispatch_semaphore_signal(reply->done);
-    });
-    xpc_release(request);
-    auto pending = dispatch_semaphore_wait(reply->done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
-    xpc_connection_cancel(peer);
-    xpc_release(peer);
-    return !pending && reply->ok;
+bool claim(AudioDeviceID relayTarget) {
+    auto reply = setup::requestTarget(relayTarget);
+    return reply && xpc_dictionary_get_bool(reply->value, "ok");
 }
 bool setRole(UInt32 selector, AudioDeviceID from, Pair pair) {
     AudioObjectPropertyAddress a{selector, kAudioObjectPropertyScopeGlobal, 0};
@@ -129,7 +107,7 @@ int apply(bool agent) {
         if (pair.output) {
             Route before;
             if (before.main && before.alerts) {
-                if (agent && !claim(pair.target))
+                if (agent && !claim(pair.relayTarget))
                     return 0;
                 if (before.main == pair.output)
                     return 0;

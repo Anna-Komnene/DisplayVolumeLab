@@ -4,7 +4,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "Preferences.h"
+#include "ClientTarget.h"
 #include <cassert>
 #include <cstdio>
 
@@ -71,9 +71,19 @@ int main() {
     screens[0].id = 41;
     screens[1].id = 57;
     assert(resolve(screens, msg) == 57 && saved(screens, user) == 57);
+    // The relay's ID has been reused by another device in the client.
+    xpc_dictionary_set_uint64(msg, "id", 41);
+    xpc_dictionary_set_bool(msg, "ok", true);
+    assert(!bindDisplay(41, screens, msg).local);
+    xpc_dictionary_set_bool(msg, "driverReady", true);
+    auto binding = bindDisplay(41, screens, msg);
+    assert(binding.remote == 41 && binding.local == 57);
+    assert(binding.forRelay(41) == 57 && !binding.forRelay(57));
+    assert(!bindDisplay(57, screens, msg).local && !bindDisplay(41, {}, msg).local);
     assert(!resolve({screens.data(), 1}, msg));
     screens[0].uid = screens[1].uid;
     assert(!resolve(screens, msg) && !saved(screens, user));
+    assert(!bindDisplay(41, screens, msg).local);
     screens[0].uid.clear();
     assert(resolve(screens, msg) == 57);
     xpc_dictionary_set_data(msg, "displayKey", "test", 4);

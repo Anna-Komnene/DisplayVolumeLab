@@ -4,7 +4,7 @@
 // output. controls temporarily lowers only its software volume and tests mute.
 // gain checks the relay peak while running that same low-level pattern.
 // No default device, hardware level, sample rate or buffer size is ever set.
-#include "MiTarget.h"
+#include "ClientTarget.h"
 #include <AudioToolbox/AudioHardwareService.h>
 #include <algorithm>
 #include <array>
@@ -107,7 +107,7 @@ struct Status {
         auto id = number("targetID");
         if (field("targetID").empty())
             return mi::find();
-        return id > 0 && id <= UINT32_MAX ? AudioDeviceID(id) : 0;
+        return id > 0 && id <= UINT32_MAX ? setup::diagnosticTarget(field("version"), AudioDeviceID(id)) : 0;
     }
 };
 void report(AudioDeviceID v, const Status &s) {

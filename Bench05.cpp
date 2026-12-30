@@ -5,7 +5,7 @@
 // ps reports cumulative CPU time in centiseconds. The CPU window contains no
 // stat/ps polling. The separate latency window samples fresh callback snapshots,
 // not speaker latency or a census of all callbacks.
-#include "MiTarget.h"
+#include "ClientTarget.h"
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -58,7 +58,7 @@ struct Status {
     long long n(const char *key) const { return integer(field(key)); }
     AudioDeviceID target() const {
         auto id = n("targetID");
-        return id > 0 && id <= UINT32_MAX ? AudioDeviceID(id) : 0;
+        return id > 0 && id <= UINT32_MAX ? setup::diagnosticTarget(field("version"), AudioDeviceID(id)) : 0;
     }
     bool online() const {
         auto version = field("version");

@@ -39,6 +39,11 @@ constexpr AudioObjectID kObjectIDStreamOutput = 4;
 constexpr AudioObjectID kObjectIDVolumeLeft = 5;
 constexpr AudioObjectID kObjectIDVolumeRight = 6;
 constexpr AudioObjectID kObjectIDMute = 7;
+constexpr AudioObjectID kObjectIDVolumeMain = 8;
+constexpr AudioObjectID kControls[] = {
+    kObjectIDVolumeMain, kObjectIDVolumeLeft, kObjectIDVolumeRight, kObjectIDMute};
+constexpr AudioObjectID kDeviceObjects[] = {
+    kObjectIDStreamOutput, kObjectIDVolumeMain, kObjectIDVolumeLeft, kObjectIDVolumeRight, kObjectIDMute};
 
 constexpr AudioObjectPropertySelector kPropertyStatus = 'stat';
 
@@ -64,6 +69,11 @@ constexpr UInt32 kSmallestBufferFrames = 64;
 constexpr UInt32 kLargestBufferFrames = 4096;
 std::atomic<UInt32> gRunningClients{0};
 std::atomic<UInt32> gPreferredBufferFrames{kDefaultBufferFrames};
+// The main control is a linked view of the absolute channel gains. There
+// is no second gain stage. Ratios are guarded by gStateMutex and survive
+// a trip to zero, so a wheel adjustment never recentres a panned signal.
+std::atomic<Float32> gVolumeMain{0.25f};
+Float32 gLeftRatio = 1, gRightRatio = 1;
 std::atomic<Float32> gVolumeLeft{0.25f};
 std::atomic<Float32> gVolumeRight{0.25f};
 std::atomic_bool gMute{false};
@@ -143,6 +153,7 @@ AudioClassID ClassIDForObject(AudioObjectID objectID) {
         return kAudioDeviceClassID;
     case kObjectIDStreamOutput:
         return kAudioStreamClassID;
+    case kObjectIDVolumeMain:
     case kObjectIDVolumeLeft:
     case kObjectIDVolumeRight:
         return kAudioVolumeControlClassID;
@@ -160,6 +171,7 @@ AudioClassID BaseClassIDForObject(AudioObjectID objectID) {
     case kObjectIDDevice:
     case kObjectIDStreamOutput:
         return kAudioObjectClassID;
+    case kObjectIDVolumeMain:
     case kObjectIDVolumeLeft:
     case kObjectIDVolumeRight:
         return kAudioLevelControlClassID;
@@ -256,8 +268,64 @@ void AvailabilityChanged(bool online) {
 
 bool IsStreamObject(AudioObjectID objectID) { return objectID == kObjectIDStreamOutput; }
 
-bool IsControlObject(AudioObjectID objectID) {
-    return objectID == kObjectIDVolumeLeft || objectID == kObjectIDVolumeRight || objectID == kObjectIDMute;
+bool IsVolume(AudioObjectID id) {
+    return id == kObjectIDVolumeMain || id == kObjectIDVolumeLeft || id == kObjectIDVolumeRight;
+}
+
+bool IsControlObject(AudioObjectID objectID) { return IsVolume(objectID) || objectID == kObjectIDMute; }
+
+Float32 Volume(AudioObjectID id) {
+    if (id == kObjectIDVolumeMain)
+        return gVolumeMain.load(std::memory_order_acquire);
+    return (id == kObjectIDVolumeLeft ? gVolumeLeft : gVolumeRight).load(std::memory_order_acquire);
+}
+
+void NotifyLevel(AudioObjectID id) {
+    if (!gHost)
+        return;
+    const AudioObjectPropertyAddress changed[] = {
+        MakeAddress(kAudioLevelControlPropertyScalarValue),
+        MakeAddress(kAudioLevelControlPropertyDecibelValue)};
+    gHost->PropertiesChanged(gHost, id, 2, changed);
+}
+
+void SetLevel(AudioObjectID id, Float32 value) {
+    bool mainChanged, leftChanged, rightChanged;
+    {
+        std::lock_guard<std::mutex> lock(gStateMutex);
+        // Compare normalized values exactly. A second identical HAL write
+        // needs no work, but a genuine one-ULP change must not be lost.
+        if (Volume(id) == value)
+            return;
+
+        Float32 left = Volume(kObjectIDVolumeLeft), right = Volume(kObjectIDVolumeRight);
+        Float32 main = value;
+        if (id == kObjectIDVolumeMain) {
+            left = value * gLeftRatio;
+            right = value * gRightRatio;
+        } else {
+            (id == kObjectIDVolumeLeft ? left : right) = value;
+            main = std::max(left, right);
+            if (main > 0) {
+                gLeftRatio = left / main;
+                gRightRatio = right / main;
+            }
+        }
+
+        leftChanged = gVolumeLeft.exchange(left) != left;
+        rightChanged = gVolumeRight.exchange(right) != right;
+        mainChanged = gVolumeMain.exchange(main) != main;
+        SyncGainLocked();
+    }
+
+    // The host may re-enter the driver when notified. All related properties
+    // and the relay must already agree, with the state lock released.
+    if (mainChanged)
+        NotifyLevel(kObjectIDVolumeMain);
+    if (leftChanged)
+        NotifyLevel(kObjectIDVolumeLeft);
+    if (rightChanged)
+        NotifyLevel(kObjectIDVolumeRight);
 }
 
 Boolean HasPlugInProperty(AudioObjectPropertySelector selector) {
@@ -400,7 +468,7 @@ Boolean HasControlProperty(AudioObjectID objectID, AudioObjectPropertySelector s
     case kAudioLevelControlPropertyDecibelRange:
     case kAudioLevelControlPropertyConvertScalarToDecibels:
     case kAudioLevelControlPropertyConvertDecibelsToScalar:
-        return objectID == kObjectIDVolumeLeft || objectID == kObjectIDVolumeRight;
+        return IsVolume(objectID);
     case kAudioBooleanControlPropertyValue:
         return objectID == kObjectIDMute;
     default:
@@ -575,7 +643,7 @@ OSStatus IsPropertySettable(AudioServerPlugInDriverRef driver, AudioObjectID obj
         default:
             break;
         }
-    } else if (objectID == kObjectIDVolumeLeft || objectID == kObjectIDVolumeRight) {
+    } else if (IsVolume(objectID)) {
         *isSettable = address->mSelector == kAudioLevelControlPropertyScalarValue ||
                       address->mSelector == kAudioLevelControlPropertyDecibelValue;
     } else if (objectID == kObjectIDMute) {
@@ -600,7 +668,7 @@ OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef driver, AudioObjectID ob
         if (objectID == kObjectIDPlugIn) {
             *outDataSize = (gDevicePublished.load(std::memory_order_acquire) ? 2 : 1) * sizeof(AudioObjectID);
         } else if (objectID == kObjectIDDevice) {
-            *outDataSize = 4 * sizeof(AudioObjectID);
+            *outDataSize = sizeof(kDeviceObjects);
         } else {
             *outDataSize = 0;
         }
@@ -622,7 +690,7 @@ OSStatus GetPropertyDataSize(AudioServerPlugInDriverRef driver, AudioObjectID ob
         *outDataSize = address->mScope == kAudioObjectPropertyScopeInput ? 0 : sizeof(AudioObjectID);
         return noErr;
     case kAudioObjectPropertyControlList:
-        *outDataSize = objectID == kObjectIDDevice ? 3 * sizeof(AudioObjectID) : 0;
+        *outDataSize = objectID == kObjectIDDevice ? sizeof(kControls) : 0;
         return noErr;
     case kAudioObjectPropertyCustomPropertyInfoList:
         *outDataSize = sizeof(AudioServerPlugInCustomPropertyInfo);
@@ -725,6 +793,7 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         *static_cast<CFStringRef *>(outData) = objectID == kObjectIDBox ? CFSTR("Display Volume Lab Box")
                                                : objectID == kObjectIDStreamOutput
                                                    ? CFSTR("Display Volume Lab Output Stream")
+                                               : objectID == kObjectIDVolumeMain  ? CFSTR("Main Volume")
                                                : objectID == kObjectIDVolumeLeft  ? CFSTR("Left Volume")
                                                : objectID == kObjectIDVolumeRight ? CFSTR("Right Volume")
                                                : objectID == kObjectIDMute        ? CFSTR("Mute")
@@ -737,9 +806,7 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
             *outDataSize = WriteObjectIDs(outData, inDataSize, ids,
                                           gDevicePublished.load(std::memory_order_acquire) ? 2 : 1);
         } else if (objectID == kObjectIDDevice) {
-            const AudioObjectID ids[] = {kObjectIDStreamOutput, kObjectIDVolumeLeft, kObjectIDVolumeRight,
-                                         kObjectIDMute};
-            *outDataSize = WriteObjectIDs(outData, inDataSize, ids, 4);
+            *outDataSize = WriteObjectIDs(outData, inDataSize, kDeviceObjects, std::size(kDeviceObjects));
         } else {
             *outDataSize = 0;
         }
@@ -971,8 +1038,8 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         return noErr;
     }
     case kAudioObjectPropertyControlList: {
-        const AudioObjectID ids[] = {kObjectIDVolumeLeft, kObjectIDVolumeRight, kObjectIDMute};
-        *outDataSize = WriteObjectIDs(outData, inDataSize, ids, objectID == kObjectIDDevice ? 3 : 0);
+        *outDataSize = WriteObjectIDs(outData, inDataSize, kControls,
+                                      objectID == kObjectIDDevice ? std::size(kControls) : 0);
         return noErr;
     }
     case kAudioDevicePropertyStreamConfiguration:
@@ -1106,9 +1173,7 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         if (inDataSize < sizeof(Float32)) {
             return kAudioHardwareBadPropertySizeError;
         }
-        *static_cast<Float32 *>(outData) = objectID == kObjectIDVolumeLeft
-                                               ? gVolumeLeft.load(std::memory_order_acquire)
-                                               : gVolumeRight.load(std::memory_order_acquire);
+        *static_cast<Float32 *>(outData) = Volume(objectID);
         *outDataSize = sizeof(Float32);
         return noErr;
     case kAudioLevelControlPropertyDecibelValue:
@@ -1118,7 +1183,7 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         }
         {
             Float32 value = address->mSelector == kAudioLevelControlPropertyDecibelValue
-                                ? (objectID == kObjectIDVolumeLeft ? gVolumeLeft.load() : gVolumeRight.load())
+                                ? Volume(objectID)
                                 : *static_cast<Float32 *>(outData);
             *static_cast<Float32 *>(outData) = ScalarToDB(value);
         }
@@ -1254,37 +1319,18 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         return noErr;
     }
 
-    if (objectID == kObjectIDVolumeLeft || objectID == kObjectIDVolumeRight) {
+    if (IsVolume(objectID)) {
         if (inDataSize != sizeof(Float32))
             return kAudioHardwareBadPropertySizeError;
         if (!std::isfinite(*static_cast<const Float32 *>(inData)))
             return kAudioHardwareIllegalOperationError;
-        Float32 scalar = 1.0f;
-        if (address->mSelector == kAudioLevelControlPropertyScalarValue) {
-            if (inDataSize != sizeof(Float32)) {
-                return kAudioHardwareBadPropertySizeError;
-            }
-            scalar = std::clamp(*static_cast<const Float32 *>(inData), 0.0f, 1.0f);
-        } else if (address->mSelector == kAudioLevelControlPropertyDecibelValue) {
-            if (inDataSize != sizeof(Float32)) {
-                return kAudioHardwareBadPropertySizeError;
-            }
-            scalar = DBToScalar(*static_cast<const Float32 *>(inData));
-        } else {
+        const Float32 value = *static_cast<const Float32 *>(inData);
+        if (address->mSelector == kAudioLevelControlPropertyScalarValue)
+            SetLevel(objectID, std::clamp(value, 0.f, 1.f));
+        else if (address->mSelector == kAudioLevelControlPropertyDecibelValue)
+            SetLevel(objectID, DBToScalar(value));
+        else
             return kAudioHardwareUnknownPropertyError;
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(gStateMutex);
-            if (objectID == kObjectIDVolumeLeft) {
-                gVolumeLeft.store(scalar, std::memory_order_release);
-            } else {
-                gVolumeRight.store(scalar, std::memory_order_release);
-            }
-            SyncGainLocked();
-        }
-        Notify(objectID, kAudioLevelControlPropertyScalarValue);
-        Notify(objectID, kAudioLevelControlPropertyDecibelValue);
         return noErr;
     }
 
@@ -1294,7 +1340,10 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
         }
         {
             std::lock_guard<std::mutex> lock(gStateMutex);
-            gMute.store(*static_cast<const UInt32 *>(inData) != 0, std::memory_order_release);
+            const bool muted = *static_cast<const UInt32 *>(inData) != 0;
+            if (gMute.load(std::memory_order_relaxed) == muted)
+                return noErr;
+            gMute.store(muted, std::memory_order_release);
             SyncGainLocked();
         }
         Notify(kObjectIDMute, kAudioBooleanControlPropertyValue);
