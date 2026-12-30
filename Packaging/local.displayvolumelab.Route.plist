@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: LicenseRef-MITNC-1.1 -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>local.displayvolumelab.Route</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/Application Support/DisplayVolumeLab/DisplayWatch</string>
+        <string>--agent</string>
+    </array>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>RunAtLoad</key><true/>
+    <key>ThrottleInterval</key><integer>1</integer>
+    <key>LaunchEvents</key>
+    <dict>
+        <key>com.apple.notifyd.matching</key>
+        <dict>
+            <key>connected</key>
+            <dict><key>Notification</key><string>local.displayvolumelab.route</string></dict>
+        </dict>
+    </dict>
+</dict>
+</plist>

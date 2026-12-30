@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // In-memory routing fixtures. No Core Audio calls or preferences are used.
 private final class Fixture {
     var main: UInt32 = 1

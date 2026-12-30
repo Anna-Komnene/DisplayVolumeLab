@@ -1,57 +1,106 @@
-<p align="center"><img alt="" src="docs/icon.png" width="94"></p>
-<h1 align="center">Display Volume Lab</h1>
-
-<p align="center">用 Mac 的音量键调节 HDMI 和 DisplayPort 显示器的声音。</p>
-<p align="center"><a href="#首次使用">首次使用</a> · <a href="docs/SETUP.md">构建与排障</a> · <a href="docs/PERFORMANCE.md">性能实测</a> · <a href="#english">English</a></p>
-
-连接外接显示器后，如果音量滑块变灰，可以把 **Display Volume Lab** 设为声音输出。它调节 Mac 发出的音频，再把声音送到你选择的显示器。显示器遥控器仍控制硬件音量上限，其他输入源不受影响。
-
-**0.5.2 预览版**　当前提供源码。安装需要 Apple 芯片、macOS 15 或更新版本、完整版 Xcode 和本机可用的 Apple Development 签名。没有公证过的通用安装包。只想看界面可以直接查看下方预览，无需安装。
-
-**0.5.2 的变化**　新增主音量控件，滚轮和音量键可以一次更新两个声道。保留独立的左右声道调节，音量降到零再升高时恢复原来的左右比例。[验证方法与实测](docs/PERFORMANCE.md)
-
-## 首次使用
-
-1. 确认「音频 MIDI 设置」能看到显示器，支持 48,000 Hz 双声道。下载并解压[源码](https://github.com/Anna-Komnene/DisplayVolumeLab/archive/refs/heads/main.zip)。
-2. 阅读 [安装范围与要求](docs/SETUP.md)，在项目目录运行 `./Setup.command`。脚本先检查环境，再测试、签名、打包并打开系统安装器。安装完成后请保存工作，重启 Mac。
-3. 在「应用程序」打开「显示器音量」。只有一台兼容设备时会自动预选，多台时请手动选择。初次使用可以保留系统默认缓冲。
-4. 先用遥控器调低显示器音量，再点 **启用显示器音量**。如需继续用耳机，请选 **仅保存**。也可以关闭「重新接入时自动切换」。
-5. 点 **检查音量键**，在 15 秒内按音量减小键或静音键。检测只读系统音量变化。用常用播放器确认出声后即可退出设置应用。
-
 <p align="center">
-<img width="520" alt="首次使用界面，选择兼容显示器、设置重连行为并启用" src="docs/first-run.png">
+  <img src="docs/assets/banner.png" alt="Display Volume Lab · 用 Mac 音量键调节 HDMI 和 DisplayPort 显示器" width="100%">
 </p>
 
-<details>
-<summary>查看启用后的音量检查与恢复原输出</summary>
+<h3 align="center">接上外接显示器，照常用键盘调音量。</h3>
 
-<p align="center"><img width="520" alt="已启用界面，含音量检查、缓冲档位与恢复原输出" src="docs/volume-check.png"></p>
+<p align="center">
+  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/actions/workflows/macos.yml"><img alt="macOS 编译与离线测试" src="https://github.com/Anna-Komnene/DisplayVolumeLab/actions/workflows/macos.yml/badge.svg?branch=main"></a>
+  <a href="#兼容性"><img alt="macOS 15 及以上" src="https://img.shields.io/badge/macOS-15%2B-34425D"></a>
+  <a href="#兼容性"><img alt="Apple Silicon" src="https://img.shields.io/badge/Apple-Silicon-2563BB"></a>
+  <a href="LICENSE"><img alt="源码可用许可 MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-087D79"></a>
+</p>
 
-界面预览由应用代码和虚构的显示器数据生成。通过设置窗口切换后，如果原设备仍可用，可点「恢复原输出」。切换前请核对设备音量。若从系统设置或自动接管流程切换，可直接到「系统设置 → 声音」选回原设备。
-</details>
+<p align="center">
+  <a href="#快速开始"><b>快速开始</b></a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
+</p>
+
+接上 HDMI 或 DisplayPort 后，Mac 的音量滑块变灰了？**Display Volume Lab** 会在「系统设置 → 声音」里增加一个可调节的输出。选中它后，音量键、静音键、键盘滚轮和控制中心都能调节发往显示器的声音。
+
+显示器遥控器仍控制硬件音量。把它调到舒适的上限后，日常用键盘调节即可。接在同一屏幕上的游戏机等其他音源不受影响。
+
+> [!IMPORTANT]
+> **当前提供源码预览版。** 本机安装需要完整版 Xcode 和 Apple Development 开发签名。[Releases](https://github.com/Anna-Komnene/DisplayVolumeLab/releases) 暂无可直接安装的公证包。安装驱动会影响这台 Mac 的所有用户。
+
+## 兼容性
+
+| 先检查这三项 | 当前支持范围 |
+| --- | --- |
+| Mac | Apple 芯片，macOS 15 或更高版本 |
+| 显示器 | 在「音频 MIDI 设置」里能找到对应输出，系统识别为 HDMI 或 DisplayPort |
+| 声音格式 | 48,000 Hz、双声道、单音频流、32 位浮点。暂不支持多声道和压缩码流直通 |
+
+USB-C 转接器和扩展坞要看 macOS 实际识别出的音频类型。已用一台 Mi Monitor 做过 HDMI 实机测试，其他型号和 DisplayPort 仍需要更多用户验证。
+
+## 快速开始
+
+1. **获取源码。** [下载当前主分支 ZIP](https://github.com/Anna-Komnene/DisplayVolumeLab/archive/refs/heads/main.zip) 并解压。打开「终端」，输入 `cd` 和一个空格，把解压后的文件夹拖进窗口，按回车。
+2. **检查并安装。** 先运行 `./Setup.command --check`。通过后运行 `./Setup.command`，按提示构建并打开系统安装器。安装完成后保存工作，重启 Mac。
+3. **选择显示器。** 打开「应用程序 → 显示器音量」。只有一台兼容设备时会自动预选。第一次使用建议保留系统默认缓冲。暂停播放，用遥控器调低硬件音量，再点 **启用显示器音量**。
+4. **试一下音量键。** 点 **检查音量键**，在 15 秒内按音量减小键或静音键。检查只读取系统音量，实际出声请用常用播放器确认。设置完成后可以退出应用。
+
+<p align="center">
+  <img src="docs/assets/volume-check.png" width="465" alt="显示器音量设置窗口，包含重连开关、缓冲档位、音量键检测和恢复原输出">
+  <br><sub>启用后的设置窗口 · 使用模拟设备数据，图中展开了高级设置</sub>
+</p>
+
+[查看首次设置界面](docs/assets/first-run.png) · [安装失败或没有声音](docs/SETUP.md#使用与排障) · [卸载与恢复](docs/SETUP.md#卸载)
 
 ## 日常使用
 
-- **接入**　开启自动切换后，已保存的屏幕上线时会尝试切换一次，即使当前正在使用耳机。独立指定的提示音输出保留。也可在连接期间手动改选设备。
-- **断开**　系统选择替代输出。物理设备离线稳定后，转发服务退出，系统驱动宿主保留少量内存等待接入。只关闭显示器电源时，HDMI 音频设备有可能仍在线。
-- **延迟**　高级设置提供系统默认、256 帧和 128 帧。低延迟档欠载时会尝试回退到 256 帧。自定义缓冲可能影响共用输出设备的应用。
-- **适配范围**　支持系统枚举为 HDMI 或 DisplayPort 的单流、双声道 Float32 输出。其他采样率、多声道和码流直通不在此版本支持范围内。实际只在一台 HDMI 显示器上完成过物理拔插测试。
+<details>
+<summary><b>我戴着耳机，接上显示器会抢走声音吗？</b></summary>
 
-## 开发与验证
+开启「重新接入时自动切换」后，已保存的显示器上线时会尝试切换一次，即使你正在使用耳机。想继续听耳机，可以关闭这个选项并点「仅保存」。已单独指定的提示音输出会保留。
+</details>
+
+<details>
+<summary><b>拔掉线后，还会占用资源吗？</b></summary>
+
+macOS 会选择其他声音输出。目标音频设备稳定离线后，转发和接管进程会退出。系统仍保留驱动宿主，等待下次连接。单独关闭屏幕电源时，音频设备可能仍保持在线。
+</details>
+
+<details>
+<summary><b>玩游戏该选哪一档缓冲？</b></summary>
+
+先试系统默认。需要更低延迟时可以试 128 帧，出现断音可改为 256 帧。低延迟档检测到欠载后会尝试自动回退。缓冲会影响共用设备的其他应用，音量滚轮的响应速度不靠缩小缓冲来改善。
+</details>
+
+<details>
+<summary><b>怎么换回原来的输出？</b></summary>
+
+通过应用启用、且原设备仍在线时，可点「恢复原输出」。也可以在「系统设置 → 声音」重新选择扬声器或耳机。切回直连显示器前请先调低硬件音量。
+</details>
+
+## 这次滚轮快了多少？
+
+0.5.2 将左右声道联动到一个主音量控件。一次调节只需写入一次主音量，降到零再调回也会保留左右比例。
+
+| 同一台 Mac 的实测中位数 | 0.5.0 | 0.5.2 |
+| --- | ---: | ---: |
+| 控制中心完成一次音量调节 | 77.5 ms | **17.5 ms** |
+| 系统报告音量条显示，可单独配对的操作 | 90 ms | **23 ms** |
+
+两组分别采集了 78 和 140 次滚轮操作，其中 32 和 56 次可以单独配对弹窗。以上计时不含屏幕刷新，也不代表扬声器延迟。[查看测试方法、音频延迟和 CPU 数据](docs/PERFORMANCE.md)
+
+## 开发者指南
+
+应用把声音交给虚拟 Core Audio 设备。驱动将双声道样本写入共享环形缓冲，独立的转发服务应用增益，再交给选定的物理输出。设置应用退出后，音频链路仍能工作。
 
 ```sh
-./build.sh                 # 编译并运行离线测试，不安装驱动
-./Setup.command --check    # 检查本机构建环境
+git clone https://github.com/Anna-Komnene/DisplayVolumeLab.git
+cd DisplayVolumeLab
+./build.sh
 ```
 
-[构建、验证、排障与卸载](docs/SETUP.md) · [性能实测和下一步](docs/PERFORMANCE.md) · [贡献指南](CONTRIBUTING.md)
+安装完整版 Xcode 后即可编译并运行离线测试。此命令不要求开发签名，不安装驱动，也不播放声音。
 
-## English
+[架构与贡献指南](CONTRIBUTING.md) · [驱动](Sources/Driver/) · [转发服务](Sources/Relay/) · [设置应用](Sources/Settings/) · [测试](Tests/) · [反馈问题](https://github.com/Anna-Komnene/DisplayVolumeLab/issues)
 
-Display Volume Lab adds software volume and mute controls to a compatible HDMI or DisplayPort audio output. It routes 48 kHz stereo audio through a virtual Core Audio device. Hardware volume stays independent. The settings UI is in Simplified Chinese.
+## 许可与致谢
 
-This developer preview targets Apple Silicon and macOS 15+. Run `./build.sh` with Xcode for offline tests, without installing anything. Local installation requires an Apple Development identity. Run `./Setup.command`, review the system installer and restart the Mac. Open the settings app, select a display and click **启用显示器音量** to switch to it. **仅保存** saves without switching. Turn off **重新接入时自动切换** to keep the current output on reconnection. The project does not ship notarized binaries.
+本项目基于 boyan01 的 [Mac Display Volume](https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138)。感谢上游提供驱动基础。
 
-## License
-
-[Apache-2.0](LICENSE)。本项目基于 boyan01 的 [Mac Display Volume](https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138) 独立开发。上游随附文本保存在 [licenses/UPSTREAM.txt](licenses/UPSTREAM.txt)，修改记录及来源见 [NOTICE](NOTICE)。本项目与上游、Apple 或显示器厂商无隶属关系。
+- **当前主分支**中本项目的原创内容和修改采用 [MIT + No Capture 1.1](LICENSE)（`LicenseRef-MITNC-1.1`）。这是带有使用限制的源码可用许可，不符合 OSI 的开源定义。
+- **上游代码**保留 [Apache-2.0](licenses/Apache-2.0.txt) 授权。[上游随附文本](licenses/UPSTREAM.txt)和 [NOTICE](NOTICE) 说明了来源及适用范围。
+- **此前发布的版本**保留各自的原许可，包括 [v0.5.2 的 Apache-2.0 授权](https://github.com/Anna-Komnene/DisplayVolumeLab/blob/v0.5.2/LICENSE)。

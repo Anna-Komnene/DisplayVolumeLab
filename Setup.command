@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Build locally as the user. Only macOS Installer requests elevation.
 set -eu
 cd "$(dirname "$0")"
@@ -42,9 +42,9 @@ fi
 out=$(head -n 1 "$scratch/build.log")
 [ -d "$out/root" ] || die '未找到完整的构建结果。'
 echo '3/4  验证开发签名和驱动加载'
-./sign.sh "$out" "${DVL_IDENTITY:-Apple Development}"
+./Scripts/sign.sh "$out" "${DVL_IDENTITY:-Apple Development}"
 echo '4/4  制作本机安装包'
-./package.sh "$out"
+./Scripts/package.sh "$out"
 pkg="$out/DisplayVolumeLab-0.5.2.pkg"
 [ -s "$pkg" ] || die '未生成安装包。'
 echo "本机安装包 $pkg"

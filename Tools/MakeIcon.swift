@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Original Display Volume Lab artwork. Generate with
 // swift Tools/MakeIcon.swift /path/to/AppIcon.icns
 // Pass an .iconset directory instead to inspect the individual PNGs.

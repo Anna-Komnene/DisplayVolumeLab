@@ -20,5 +20,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          for script in ./*.sh Setup.command Scripts/postinstall; do sh -n "$script"; done
+          for script in ./*.sh Scripts/*.sh Setup.command Packaging/Installer/postinstall; do sh -n "$script"; done
           DVL_BUILD_PARENT="$RUNNER_TEMP" ./build.sh

@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Installed binaries are system-owned. Persist only the local display choice
+# and buffer preference inside the audio service account's private directory.
+set -eu
+[ "$3" = "/" ] || exit 1
+folder='/Library/Application Support/DisplayVolumeLab'
+plist=/Library/LaunchDaemons/local.displayvolumelab.Relay.plist
+/usr/bin/codesign --verify --strict "$folder/RelayService"
+/usr/bin/codesign --verify --strict /Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver
+/usr/bin/codesign --verify --deep --strict '/Applications/Display Volume Lab.app'
+[ ! -L "$folder/State" ] || exit 1
+/usr/bin/install -d -o _coreaudiod -g _coreaudiod -m 0700 "$folder/State"
+/usr/sbin/chown root:wheel "$plist"
+/bin/chmod 644 "$plist"
+# bootout may return before launchd has released the previous registration.
+# Wait for removal and allow transient bootstrap errors during an upgrade.
+register_job() {
+    domain=$1
+    label=$2
+    definition=$3
+    service="$domain/$label"
+    if /bin/launchctl print "$service" >/dev/null 2>&1; then
+        /bin/launchctl bootout "$service" || {
+            if /bin/launchctl print "$service" >/dev/null 2>&1; then return 1; fi
+        }
+        count=0
+        while /bin/launchctl print "$service" >/dev/null 2>&1; do
+            count=$((count+1))
+            [ "$count" -le 30 ] || return 1
+            /bin/sleep 0.2
+        done
+        /bin/sleep 0.3
+    fi
+    for delay in 0 0.25 0.5 1 2; do
+        /bin/sleep "$delay"
+        /bin/launchctl bootstrap "$domain" "$definition" || :
+        if /bin/launchctl print "$service" >/dev/null 2>&1; then return 0; fi
+    done
+    echo "Failed to register $service" >&2
+    return 1
+}
+register_job system local.displayvolumelab.Relay "$plist"
+route=/Library/LaunchAgents/local.displayvolumelab.Route.plist
+/usr/bin/codesign --verify --strict "$folder/DisplayWatch"
+/usr/sbin/chown root:wheel "$route"
+/bin/chmod 644 "$route"
+uid=$(/usr/bin/stat -f %u /dev/console)
+if [ "$uid" -ge 500 ] && /bin/launchctl print "gui/$uid" >/dev/null 2>&1; then
+    register_job "gui/$uid" local.displayvolumelab.Route "$route"
+fi

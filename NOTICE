@@ -1,11 +1,17 @@
-Display Volume Lab 0.5.2
+Display Volume Lab
+Copyright (c) 2026 Anna-Komnene
+Project license for this revision: MIT + No Capture (LicenseRef-MITNC-1.1).
+The license applies to our original material and contributions. See LICENSE.
+Upstream material retains its Apache-2.0 terms. This notice does not revoke
+any prior Apache-2.0 grants, including the v0.5.0 through v0.5.2 source.
+
 Experimental independent adaptation of the Mac Display Volume audio driver.
 Upstream project by boyan01, Copyright 2026, Apache License 2.0
 https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138
 Upstream archive SHA-256: 55dbf85336bdc9fa640b5e924d3a6aaf4cbed5731ea2055831440ab08dc76acb
 
 This project is unaffiliated with Apple, Xiaomi or the upstream project.
-The Apache License, Version 2.0 accompanies the source and the driver in LICENSE.
+The full Apache License, Version 2.0 is in licenses/Apache-2.0.txt.
 Device names identify compatible hardware or test configurations.
 
 The driver and Info.plist differ from the upstream files. Changes include new
@@ -36,8 +42,7 @@ one-shot per-user output routing, idle service exit and a split-window benchmark
 
 The repository includes the original upstream license file verbatim in
 licenses/UPSTREAM.txt. The source revision identified above names Apache 2.0
-but abbreviates portions of its text. LICENSE contains the complete Apache
-License 2.0 for this project. Upstream notices and terms are retained.
+but abbreviates portions of its text. Upstream notices and terms are retained.
 
 Version 0.5.1 introduces explicit first-run display selection, a reversible
 output switch, a live volume-key check, an application icon, and setup tests.
@@ -46,3 +51,16 @@ Version 0.5.2 adds linked main volume, preserves stereo balance and reduces
 redundant host notifications for repeated system volume requests.
 The installer checks job registration after replacing existing jobs. Route and
 diagnostic clients resolve the selected display within their own process.
+
+Attribution by file in the reorganized source tree
+
+Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the
+upstream driver. Sources/Relay/Relay.h adapts its audio processing code.
+build.sh includes the corresponding changes to build, test and packaging.
+The Apache-2.0 portions of these files retain their original license.
+MITNC-1.1 covers this project's own changes in the current distribution.
+Tests/Legacy/MacDisplayVolumeAudioDriver.cpp remains an Apache-2.0 test
+fixture. It is not included in the installed driver.
+
+The application and driver each include LICENSE, NOTICE, Apache-2.0.txt
+and UPSTREAM.txt in their Resources directory.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // SetupModel integration without an application, audio device or preferences.
 // Deliberately call reload() rather than installing hardware listeners via start().
 import Foundation

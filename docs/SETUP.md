@@ -1,4 +1,8 @@
+<img src="assets/icon.png" alt="" width="78" align="right">
+
 # 安装与排障
+
+[返回首页](../README.md) · [English](README.en.md) · [开发指南](../CONTRIBUTING.md)
 
 ## 先确认是否适合
 
@@ -22,6 +26,14 @@
 | `/Library/LaunchAgents/local.displayvolumelab.Route.plist` | 接屏时在前台用户会话中切换输出 |
 | `/Library/Application Support/DisplayVolumeLab` | 服务、工具和本机私有偏好目录 State |
 
+## 首次打开
+
+<p align="center"><img src="assets/first-run.png" width="510" alt="首次选择显示器并设置连接选项，示例数据"></p>
+
+1. 打开「应用程序 → 显示器音量」。确认所选设备和音频格式。多台兼容显示器需要手动选择一台。
+2. 想继续用耳机时，关闭「重新接入时自动切换」并点「仅保存」。准备好切换时，先调低显示器硬件音量，再点「启用显示器音量」。
+3. 点「检查音量键」，在 15 秒内按降低音量或静音键。再播放熟悉的内容确认声音来自目标屏幕。设置完成后可以退出应用。
+
 ## 使用与排障
 
 **只有一台显示器，想保留系统默认缓冲。** 直接点「启用显示器音量」，无需来回切换档位。首次配置保存的是物理设备标识。若选择「仅保存」，当前系统输出保持原样。重新连接或重新发布设备时，系统依据自动切换选项处理。
@@ -37,6 +49,12 @@
 **能调音量但听不到。** 检查音量和静音、显示器遥控器以及播放器内选择的声卡。使用系统默认输出，或在播放器里直接选择 Display Volume Lab。检查音量键时只读取软件音量与静音变化，无法验证扬声器出声。
 
 **断音或卡顿。** 优先切回系统默认缓冲，再试 256 帧。先排查采样率或其他音频客户端占用。若要临时停用，请先关闭自动切换并保存，然后选回其他声音输出。切回直连 HDMI 前请调低硬件音量。
+
+## 本地构建的隐私
+
+`./Setup.command --package-only` 生成的是本机测试包。内部组件的开发证书可能包含姓名、邮箱、团队和开发者标识，安装归档元数据也可能带有本机用户名。不要把这类构建附在 Issue、公开仓库或 Release 中。不要将开发证书、私钥或公证凭据随软件分发。
+
+公开分发需要单独准备 [Developer ID 应用与安装器签名](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)，完成 [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) 并验证最终下载包。对外发布前请实际检查证书和归档内的身份信息。
 
 ## 本机检查
 

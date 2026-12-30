@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Compile with -D SETUP_PREVIEW. Fixture-only UI snapshots on a Mac with a
 // screen. The normal app entry point, device observers and XPC never run.
 #if SETUP_PREVIEW
