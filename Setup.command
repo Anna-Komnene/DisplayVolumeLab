@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Build locally as the user. Only macOS Installer requests elevation.
+set -eu
+cd "$(dirname "$0")"
+die() { printf '%s\n' "$*" >&2; exit 1; }
+case "${1:-}" in
+  ""|--check|--package-only) ;;
+  *) die 'Usage: ./Setup.command [--check | --package-only]' ;;
+esac
+[ "$(id -u)" -ne 0 ] || die '请使用普通账户运行。安装时 macOS 会请求管理员授权。'
+[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] ||
+    die '需要 Apple 芯片的 Mac。请使用原生终端，关闭 Rosetta 后重试。'
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || die '需要 macOS 15 或更新版本。'
+printf '%s\n' 'Display Volume Lab · 0.5.1' '1/4  检查 Xcode 和本机开发签名'
+xcodebuild -version >/dev/null 2>&1 &&
+    xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 ||
+    die '请安装并打开完整版 Xcode，完成初始设置后再试。'
+if [ -z "${DVL_IDENTITY:-}" ]; then
+    n=$(security find-identity -v -p codesigning | awk '/"Apple Development:/{n++} END{print n+0}')
+    [ "$n" -ne 0 ] || die '没有可用的 Apple Development 身份。请在 Xcode 的 Accounts 中配置本机开发证书。仅测试源码可运行 ./build.sh。'
+    [ "$n" -eq 1 ] || die '有多个开发签名。请在终端用 DVL_IDENTITY 指定要使用的 Apple Development 身份。'
+fi
+if [ "${1:-}" = --check ]; then
+    echo '环境检查通过。尚未构建或安装。'
+    exit 0
+fi
+if [ -z "${1:-}" ]; then
+    printf '%s\n' '这会编译并用本机身份签名，然后打开 macOS 安装器。' \
+        '安装器将写入设置应用、音频驱动、转发服务及登录接管工具。所有本机用户都会受影响。' \
+        '安装后请保存工作并重新启动 Mac，再打开“显示器音量”。'
+    printf '继续构建并打开安装器？ [y/N] '
+    read -r answer || exit 0
+    case "$answer" in y|Y|yes|YES) ;; *) echo '已取消。'; exit 0;; esac
+fi
+echo '2/4  编译组件并运行离线测试'
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/DisplayVolumeLab.XXXXXXXX")
+if ! DVL_BUILD_PARENT="$scratch" ./build.sh >"$scratch/build.log" 2>&1; then
+    tail -n 24 "$scratch/build.log" >&2
+    die "构建失败，详见 $scratch/build.log"
+fi
+out=$(head -n 1 "$scratch/build.log")
+[ -d "$out/root" ] || die '未找到完整的构建结果。'
+echo '3/4  验证开发签名和驱动加载'
+./sign.sh "$out" "${DVL_IDENTITY:-Apple Development}"
+echo '4/4  制作本机安装包'
+./package.sh "$out"
+pkg="$out/DisplayVolumeLab-0.5.1.pkg"
+[ -s "$pkg" ] || die '未生成安装包。'
+echo "本机安装包 $pkg"
+if [ "${1:-}" != --package-only ]; then
+    echo '请在系统安装器中核对操作。此开发构建未经公证，请保留 macOS 安全保护。'
+    open "$pkg"
+fi

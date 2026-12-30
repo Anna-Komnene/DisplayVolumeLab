@@ -1,21 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Display Volume Lab 0.5. The settings window does not open an audio stream.
-// Only an explicit Save runs the bundled client's apply command.
+// The window never opens an audio stream. Routing requires a button press.
 import AppKit
+import SwiftUI
+import CoreAudio
 import Foundation
-
-private struct Snapshot: Decodable, Sendable {
-    struct Device: Decodable, Sendable {
-        let id: UInt32
-        let name: String
-        let transport: String
-        let compatible: Bool
-        let selected: Bool
-    }
-    let devices: [Device]
-    let mode: Int
-    let status: String
-}
 
 private struct SettingsError: LocalizedError {
     var message: String
@@ -75,287 +63,508 @@ private enum Control {
     }
 }
 
-@MainActor private final class Settings: NSObject, NSApplicationDelegate {
-    private var window: NSWindow!
-    private let outputs = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let modes = [0, 256, 128]
-    private let buffer = NSSegmentedControl(labels: ["系统默认", "256 帧 · 均衡", "128 帧 · 低延迟"],
-                                             trackingMode: .selectOne, target: nil, action: nil)
-    private let timing = NSTextField(wrappingLabelWithString: " ")
-    private let status = NSTextField(wrappingLabelWithString: "正在检查音频服务…")
-    private let feedback = NSTextField(labelWithString: "")
-    private let save = NSButton(title: "保存设置", target: nil, action: nil)
-    private let refresh = NSButton(title: "刷新", target: nil, action: nil)
-    private let progress = NSProgressIndicator()
-    private var snapshot: Snapshot?
-    private var busy = false
 
-    private var device: Snapshot.Device? {
-        guard let snapshot, let item = outputs.selectedItem,
-              let id = UInt32(exactly: item.tag), id != 0 else { return nil }
-        return snapshot.devices.first { $0.id == id && $0.compatible }
-    }
-    private var mode: Int? {
-        modes.indices.contains(buffer.selectedSegment) ? modes[buffer.selectedSegment] : nil
-    }
-    private var changed: Bool {
-        guard let snapshot, let device, let mode else { return false }
-        return !device.selected || mode != snapshot.mode
-    }
+protocol SetupIO: Sendable {
+    func list() async throws -> Snapshot
+    func save(_ id: UInt32, _ mode: Int, _ auto: Bool) async throws
+    func wake() async
+    func current() async -> OutputRoute
+    func activate(_ id: UInt32) async throws
+    func restore() async throws
+}
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        makeMenu()
-        makeWindow()
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        reload()
+private struct SystemIO: SetupIO {
+    func list() async throws -> Snapshot { try await Control.list() }
+    func save(_ id: UInt32, _ mode: Int, _ auto: Bool) async throws {
+        _ = try await Control.run(["apply", String(id), String(mode), auto ? "1" : "0"])
     }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
-    private func makeMenu() {
-        let bar = NSMenu()
-        let application = NSMenu()
-        application.addItem(withTitle: "关于显示器音量", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        application.addItem(.separator())
-        application.addItem(withTitle: "隐藏显示器音量", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        application.addItem(withTitle: "退出显示器音量", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        bar.addItem(withTitle: "显示器音量", action: nil, keyEquivalent: "").submenu = application
-        let file = NSMenu(title: "文件")
-        file.addItem(withTitle: "刷新设备", action: #selector(reload), keyEquivalent: "r").target = self
-        file.addItem(withTitle: "保存设置", action: #selector(apply), keyEquivalent: "s").target = self
-        file.addItem(.separator())
-        file.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        bar.addItem(withTitle: "文件", action: nil, keyEquivalent: "").submenu = file
-        NSApp.mainMenu = bar
+    func wake() async { _ = try? await Control.run(["wake"]) }
+    func current() async -> OutputRoute { await Task.detached { OutputRoute.read() }.value }
+    func activate(_ id: UInt32) async throws {
+        try await Task.detached(priority: .userInitiated) { try OutputRoute.activate(target: id) }.value
     }
+    func restore() async throws {
+        try await Task.detached(priority: .userInitiated) { try OutputRoute.restore() }.value
+    }
+}
 
-    private func makeWindow() {
-        let width: CGFloat = 432
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        func row(_ view: NSView, after: CGFloat = 8) {
-            stack.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalToConstant: width).isActive = true
-            stack.setCustomSpacing(after, after: view)
+// The UI follows changes to the device list and output route while its window
+// is open. The optional key check has a short, cancellable observation window.
+@MainActor
+final class SetupModel: ObservableObject {
+    private let io: any SetupIO
+    init(io: (any SetupIO)? = nil) { self.io = io ?? SystemIO() }
+    @Published var askRestore = false
+    @Published var showAdvanced = false
+    @Published var plan: SetupPlan?
+    @Published var route: OutputRoute?
+    @Published var busy = false
+    @Published var error: String?
+    @Published var note = ""
+    @Published var verified = false
+    @Published var checking = false
+    private var observed = false
+    private var reloadRequested = false
+    private var debounce: Task<Void, Never>?
+    private var keyTask: Task<Void, Never>?
+    private var generation = 0
+
+    var active: Bool { route?.isActive == true && plan?.ready == true && plan?.changed == false }
+    var action: String {
+        if plan?.snapshot.configured == false { return "启用显示器音量" }
+        if plan?.changed == true {
+            if route?.isActive == true { return "保存设置" }
+            return "保存并切换输出"
         }
-        func label(_ text: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .medium) -> NSTextField {
-            let field = NSTextField(wrappingLabelWithString: text)
-            field.font = .systemFont(ofSize: size, weight: weight)
-            field.preferredMaxLayoutWidth = width
-            return field
-        }
-        func rule() -> NSBox {
-            let line = NSBox()
-            line.boxType = .separator
-            return line
-        }
-        let symbol = NSImageView()
-        symbol.image = NSImage(systemSymbolName: "hifispeaker.2.fill", accessibilityDescription: nil)
-        symbol.symbolConfiguration = .init(pointSize: 24, weight: .medium)
-        symbol.contentTintColor = .controlAccentColor
-        let title = label("显示器音量", 20, .semibold)
-        let header = NSStackView(views: [symbol, title, NSView(), refresh])
-        header.alignment = .centerY
-        refresh.bezelStyle = .rounded
-        refresh.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-        refresh.imagePosition = .imageLeading
-        refresh.target = self
-        refresh.action = #selector(reload)
-        refresh.toolTip = "重新读取音频输出和保存的设置（⌘R）"
-        row(header, after: 16)
-
-        let statusTitle = label("当前状态")
-        row(statusTitle, after: 4)
-        status.isSelectable = true
-        status.font = .systemFont(ofSize: 12)
-        status.textColor = .secondaryLabelColor
-        status.preferredMaxLayoutWidth = width
-        status.maximumNumberOfLines = 3
-        status.lineBreakMode = .byTruncatingTail
-        status.heightAnchor.constraint(equalToConstant: 52).isActive = true
-        row(status, after: 12)
-        row(rule(), after: 16)
-        row(label("音频输出"))
-        outputs.autoenablesItems = false
-        outputs.setAccessibilityLabel("显示器音频输出")
-        outputs.controlSize = .large
-        outputs.target = self
-        outputs.action = #selector(edited)
-        outputs.cell?.lineBreakMode = .byTruncatingMiddle
-        outputs.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        row(outputs, after: 18)
-
-        row(label("音频缓冲"))
-        buffer.setAccessibilityLabel("音频缓冲大小")
-        buffer.controlSize = .large
-        buffer.segmentDistribution = .fillEqually
-        buffer.target = self
-        buffer.action = #selector(edited)
-        row(buffer, after: 8)
-        timing.font = .systemFont(ofSize: 12)
-        timing.textColor = .secondaryLabelColor
-        timing.preferredMaxLayoutWidth = width
-        row(timing, after: 4)
-        let hint = label("重新连接所选显示器时自动切换输出，断开后转发服务退出。自定义缓冲会影响同一设备上的其他音频应用。", 12, .regular)
-        hint.textColor = .secondaryLabelColor
-        row(hint, after: 18)
-        row(rule(), after: 12)
-        save.target = self
-        save.action = #selector(apply)
-        save.bezelStyle = .rounded
-        save.keyEquivalent = "\r"
-        save.controlSize = .large
-        progress.style = .spinning
-        progress.controlSize = .small
-        progress.isDisplayedWhenStopped = false
-        progress.isIndeterminate = true
-        feedback.font = .systemFont(ofSize: 12)
-        feedback.lineBreakMode = .byTruncatingTail
-        feedback.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [progress, feedback, NSView(), save])
-        footer.alignment = .centerY
-        row(footer, after: 0)
-
-        render(nil)
-        stack.layoutSubtreeIfNeeded()
-        let margin: CGFloat = 24
-        let frame = NSRect(x: 0, y: 0, width: width + margin * 2, height: ceil(stack.fittingSize.height) + 40)
-        window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable],
-                          backing: .buffered, defer: false)
-        window.title = "Display Volume Lab"
-        window.isReleasedWhenClosed = false
-        guard let root = window.contentView else { return }
-        root.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: margin),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -margin),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -18)
-        ])
+        if active { return "完成" }
+        if plan?.snapshot.saved != nil && plan?.snapshot.driverReady == false { return "重新检测" }
+        return "切换到显示器"
     }
-
-    private func render(_ next: Snapshot?) {
-        snapshot = next
-        outputs.removeAllItems()
-        outputs.addItem(withTitle: next == nil ? "正在读取设备…" : "选择一台显示器")
-        outputs.lastItem?.isEnabled = false
-        for d in next?.devices ?? [] where d.id != 0 {
-            let duplicate = next?.devices.filter { $0.name == d.name && $0.transport == d.transport }.count ?? 0
-            let suffix = duplicate > 1 ? " · #\(d.id)" : ""
-            let unavailable = d.compatible ? "" : " · 不兼容"
-            let name = d.name.isEmpty ? "未命名显示器" : d.name
-            let item = NSMenuItem(title: "\(name)  ·  \(d.transport)\(suffix)\(unavailable)",
-                                  action: nil, keyEquivalent: "")
-            item.tag = Int(d.id)
-            item.isEnabled = d.compatible
-            outputs.menu?.addItem(item)
-        }
-        if let selected = next?.devices.first(where: { $0.compatible && $0.selected && $0.id != 0 }) {
-            outputs.selectItem(withTag: Int(selected.id))
-        } else {
-            outputs.selectItem(at: 0)
-        }
-        buffer.selectedSegment = modes.firstIndex(of: next?.mode ?? 0) ?? -1
-        if let next {
-            status.stringValue = next.status.isEmpty ? "未收到状态信息" : next.status
-            status.toolTip = status.stringValue
-            if !next.devices.contains(where: { $0.compatible && $0.id != 0 }) {
-                outputs.item(at: 0)?.title = "未找到兼容的 HDMI 或 DisplayPort 输出"
-                outputs.selectItem(at: 0)
+    var canContinue: Bool {
+        guard !busy, let p = plan, p.device != nil else { return false }
+        return p.changed ? p.canSave : p.snapshot.saved != nil
+    }
+    func start() {
+        guard !observed else { return }
+        observed = true
+        for key in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice] {
+            var address = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address,
+                                                DispatchQueue.main) { [weak self] _, _ in
+                Task { @MainActor in self?.scheduleReload() }
             }
         }
-        updateControls()
+        Task { await reload() }
     }
-
-    private func updateControls() {
-        refresh.isEnabled = !busy
-        outputs.isEnabled = !busy && snapshot?.devices.contains(where: { $0.compatible && $0.id != 0 }) == true
-        buffer.isEnabled = !busy && device != nil
-        save.isEnabled = !busy && changed
-        if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
-        switch mode {
-        case 128: timing.stringValue = "48 kHz 下每块约 2.67 毫秒，出现欠载会退至 256 帧。"
-        case 256: timing.stringValue = "48 kHz 下每块约 5.33 毫秒，兼顾延迟和稳定性。"
-        case 0: timing.stringValue = "由 macOS 和音频设备决定块长。"
-        default: timing.stringValue = "请重新选择一种缓冲模式。"
+    func scheduleReload() {
+        debounce?.cancel()
+        debounce = Task {
+            try? await Task.sleep(for: .milliseconds(320))
+            if !Task.isCancelled { await reload(automatic: true) }
         }
     }
-
-    private func note(_ message: String, error: Bool = false) {
-        feedback.stringValue = message
-        feedback.textColor = error ? .systemRed : .secondaryLabelColor
-        feedback.toolTip = message
+    private func finish() {
+        busy = false
+        if reloadRequested {
+            reloadRequested = false
+            scheduleReload()
+        }
     }
-
-    @objc private func edited() {
-        updateControls()
-        note(changed ? "有未保存的更改" : "")
+    private func readRoute() async -> OutputRoute {
+        await io.current()
     }
-
-    @objc private func reload() {
-        guard !busy else { return }
+    func reload(automatic: Bool = false) async {
+        if busy { reloadRequested = true; return }
         busy = true
-        updateControls()
-        note("正在刷新…")
-        Task { await loadSnapshot(saved: false) }
-    }
-
-    private func loadSnapshot(saved: Bool) async {
-        defer { busy = false; updateControls() }
+        defer { finish() }
+        if !automatic || plan == nil { error = nil; note = "" }
         do {
-            let current = try await Control.list()
-            render(current)
-            note(saved ? "已保存" : "")
+            let state = try await io.list()
+            let newRoute = await readRoute()
+            if state.saved?.id != plan?.snapshot.saved?.id || route?.isActive != newRoute.isActive {
+                stopCheck()
+                verified = false
+                if !newRoute.isActive { note = "" }
+            }
+            plan = SetupPlan(state, keeping: plan)
+            route = newRoute
+            if let p = plan, p.snapshot.playing && p.changed { note = "" }
         } catch {
-            render(nil)
-            outputs.item(at: 0)?.title = "暂时无法读取设备"
-            status.stringValue = error.localizedDescription
-            status.toolTip = error.localizedDescription
-            note(saved ? "已提交，请刷新核对结果" : "读取失败，请重试", error: true)
+            stopCheck()
+            plan = nil
+            route = nil
+            self.error = error.localizedDescription
         }
     }
-
-    @objc private func apply() {
-        guard !busy, changed, let device, let mode else { return }
+    func edit(_ body: (inout SetupPlan) -> Void) {
+        guard !busy, var next = plan else { return }
+        body(&next)
+        plan = next
+        stopCheck()
+        verified = false
+        error = nil
+        note = ""
+    }
+    func proceed(switchNow: Bool = true) async {
+        guard canContinue, let p = plan, let d = p.device else { return }
+        if active { NSApp.terminate(nil); return }
+        if !p.changed && !p.snapshot.driverReady {
+            await io.wake()
+            try? await Task.sleep(for: .milliseconds(400))
+            await reload()
+            return
+        }
+        stopCheck()
         busy = true
-        updateControls()
-        note("正在保存…")
-        Task {
-            do {
-                // Never apply a stale menu selection to a different display after a hot-plug.
-                let current = try await Control.list()
-                guard current.devices.contains(where: {
-                    $0.id == device.id && $0.name == device.name && $0.transport == device.transport && $0.compatible
-                }) else {
-                    render(current)
-                    throw SettingsError("显示器连接已变化。请重新选择当前输出。")
+        error = nil
+        note = ""
+        defer { finish() }
+        var written = false
+        do {
+            let latest = try await io.list()
+            guard p.changed ? p.mayApply(to: latest) : p.saved(in: latest) else {
+                plan = SetupPlan(latest, keeping: p)
+                throw SettingsError(latest.playing && p.changed
+                    ? "请先停止播放，再点刷新。部分应用暂停后仍会占用音频。"
+                    : "设备或设置已经变化，请重新确认。")
+            }
+            if p.changed {
+                try await io.save(d.id, p.mode, p.autoSwitch)
+                written = true
+            }
+            // Never claim success from a successful write alone. Wait for the
+            // driver and the same physical display to be visible together.
+            var fresh = try await io.list()
+            for _ in 0..<8 {
+                if p.saved(in: fresh) && fresh.driverReady { break }
+                try await Task.sleep(for: .milliseconds(250))
+                fresh = try await io.list()
+            }
+            plan = SetupPlan(fresh)
+            guard p.saved(in: fresh), fresh.driverReady else {
+                throw SettingsError("驱动或显示器尚未就绪。请检查连接，首次安装后可重启 Mac 再试。")
+            }
+            if !switchNow {
+                route = await readRoute()
+                note = "已保存，当前系统输出保持不变。"
+                return
+            }
+            let beforeSwitch = await readRoute()
+            if !beforeSwitch.isActive {
+                guard beforeSwitch.currentName == route?.currentName else {
+                    route = beforeSwitch
+                    throw SettingsError("系统输出已变化，请确认后再切换。")
                 }
-                _ = try await Control.run(["apply", String(device.id), String(mode)])
-                await loadSnapshot(saved: true)
-            } catch {
-                busy = false
-                updateControls()
-                note("保存失败", error: true)
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "无法保存音频设置"
-                alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "好")
-                _ = await alert.beginSheetModal(for: window)
+                try await io.activate(d.id)
+            }
+            route = await readRoute()
+            guard route?.isActive == true else { throw SettingsError("请刷新并核对系统输出。") }
+            verified = false
+            note = "输出已就绪。关闭窗口后仍可使用。"
+        } catch {
+            route = await readRoute()
+            self.error = (written ? "设置已保存。" : "") + error.localizedDescription
+        }
+    }
+    func restore() async {
+        guard !busy, route?.canRestore == true else { return }
+        stopCheck()
+        busy = true
+        error = nil
+        note = ""
+        defer { finish() }
+        do {
+            try await io.restore()
+            verified = false
+            note = "已切回原输出，显示器设置已保留。"
+        } catch { self.error = error.localizedDescription }
+        route = await readRoute()
+    }
+    func stopCheck() {
+        generation += 1
+        keyTask?.cancel()
+        keyTask = nil
+        checking = false
+    }
+    func checkKeys() {
+        guard active, !busy else { return }
+        stopCheck()
+        let ticket = generation
+        checking = true
+        verified = false
+        error = nil
+        note = ""
+        keyTask = Task {
+            defer { if generation == ticket { checking = false } }
+            let start = await readRoute()
+            guard !Task.isCancelled else { return }
+            guard start.isActive, let baseline = start.volume else {
+                error = "暂时无法读取软件音量。请刷新后再试。"
+                return
+            }
+            route = start
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
+                let next = await readRoute()
+                guard !Task.isCancelled else { return }
+                route = next
+                guard next.isActive else { return }
+                if let volume = next.volume, abs(volume - baseline) > 0.001 || next.muted != start.muted {
+                    verified = true
+                    return
+                }
+            }
+            note = "未检测到变化。请确认系统输出，再试一次。"
+        }
+    }
+}
+
+struct Panel<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13, content: content)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.83), in: .rect(cornerRadius: 15))
+            .overlay(RoundedRectangle(cornerRadius: 15).stroke(.primary.opacity(0.09)))
+    }
+}
+
+struct SetupView: View {
+    @ObservedObject var model: SetupModel
+    private var first: Bool { model.plan?.snapshot.configured == false }
+    private var pending: Bool { model.plan == nil && model.error == nil }
+    private var header: String {
+        if model.active { return "显示器音量已启用" }
+        if first { return "用音量键控制显示器" }
+        if model.plan?.snapshot.saved == nil && model.plan?.snapshot.configured == true { return "等待显示器连接" }
+        return "显示器音量"
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                #if SETUP_PREVIEW
+                if let icon = NSImage(contentsOfFile: CommandLine.arguments[1]) {
+                    Image(nsImage: icon).resizable().frame(width: 58, height: 58)
+                }
+                #else
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 58, height: 58)
+                #endif
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(header).font(.system(size: 21, weight: .semibold))
+                    Text(first ? "选择显示器，启用后即可使用 Mac 的音量键。" :
+                            model.route.map { "当前系统输出  ·  " + $0.currentName } ?? "检查设备与音频服务")
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                if model.busy { ProgressView().controlSize(.small) }
+                Button { Task { await model.reload() } } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 18, height: 18)
+                }
+                .buttonStyle(.bordered).controlSize(.large).disabled(model.busy)
+                .keyboardShortcut("r").help("刷新设备与音频状态 (⌘R)").accessibilityLabel("刷新")
+            }
+            if let plan = model.plan {
+                settings(plan).disabled(model.busy)
+                if model.active, let route = model.route { check(route) }
+                else { guidance(plan) }
+            } else if pending {
+                Panel { HStack { ProgressView().controlSize(.small); Text("正在查找显示器…") } }
+            } else {
+                Panel {
+                    Label("音频服务未就绪", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text("请确认已安装同一版本的设置应用、驱动和转发服务。首次安装后，保存工作并重启 Mac，再点右上角刷新。")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let error = model.error {
+                Text(error).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if !model.note.isEmpty {
+                Text(model.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            divider
+            HStack(spacing: 10) {
+                Button("系统声音设置") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }.buttonStyle(.link)
+                Spacer()
+                if model.plan?.canSave == true && model.route?.isActive == false {
+                    Button("仅保存") { Task { await model.proceed(switchNow: false) } }
+                        .disabled(model.busy).help("保留当前输出，只保存以后的接入方式")
+                }
+                if model.route?.canRestore == true {
+                    Button("恢复原输出") { model.askRestore = true }.disabled(model.busy)
+                }
+                if model.plan == nil {
+                    Button("重新检测") { Task { await model.reload() } }.disabled(model.busy)
+                        .keyboardShortcut(.defaultAction)
+                } else if model.plan?.snapshot.eligible.isEmpty == true {
+                    Button("打开音频 MIDI 设置") { openMIDI() }
+                } else {
+                    Button(model.action) { Task { await model.proceed() } }
+                        .buttonStyle(.borderedProminent).disabled(!model.canContinue)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .controlSize(.large)
+        }
+        .padding(24).frame(width: 556, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .fixedSize(horizontal: false, vertical: true)
+        .alert("切回“" + (model.route?.restoreName ?? "原输出") + "”？", isPresented: $model.askRestore) {
+            Button("取消", role: .cancel) {}
+            Button("切回原输出") { Task { await model.restore() } }
+        } message: {
+            Text("请先暂停播放，确认原设备音量合适。显示器设置会保留，如不希望下次接入时切换，请先关闭自动切换并保存。")
+        }
+    }
+    private var divider: some View { Divider().opacity(0.78) }
+    private func openMIDI() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.audio.AudioMIDISetup") {
+            NSWorkspace.shared.open(url)
+        } else { model.error = "请从「应用程序 → 实用工具」打开音频 MIDI 设置。" }
+    }
+    private func title(_ d: Snapshot.Device, in snapshot: Snapshot) -> String {
+        let duplicate = snapshot.devices.filter { $0.name == d.name && $0.transport == d.transport }.count > 1
+        let name = d.name.isEmpty ? "未命名显示器" : d.name
+        let suffix = duplicate ? "  #\(d.id)" : ""
+        return name + "  ·  " + d.transport + suffix + (d.compatible ? "" : "（不可用）")
+    }
+    @ViewBuilder private func settings(_ plan: SetupPlan) -> some View {
+        let snap = plan.snapshot
+        Panel {
+            HStack {
+                Label("显示器", systemImage: "display").font(.headline)
+                Spacer()
+                if plan.device != nil {
+                    Label("48 kHz 双声道", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green).font(.callout)
+                }
+            }
+            if snap.devices.isEmpty {
+                Text("未检测到 HDMI 或 DisplayPort 音频输出。请接好线缆，并确认显示器支持播放声音。")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("选择显示器", selection: Binding(get: { model.plan?.selected ?? 0 },
+                    set: { id in model.edit { $0.selected = id } })) {
+                    Text(snap.eligible.isEmpty ? "没有兼容的输出" : "请选择一台显示器").tag(UInt32(0))
+                    ForEach(snap.devices) { d in
+                        Text(title(d, in: snap)).tag(d.id).disabled(!d.compatible)
+                    }
+                }.labelsHidden().controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
+                 .accessibilityLabel("显示器音频输出").disabled(snap.eligible.isEmpty)
+                if let issue = snap.devices.first(where: { !$0.compatible }) {
+                    Text((issue.name.isEmpty ? "未命名设备" : issue.name) + " · " + issue.reason)
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
+            if !snap.eligible.isEmpty && plan.device != nil {
+                divider
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("重新接入时自动切换").font(.headline)
+                        Text("打开后，即使正在用耳机，也会切到这台显示器。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("重新接入时自动切换", isOn: Binding(get: { model.plan?.autoSwitch ?? false },
+                        set: { value in model.edit { $0.autoSwitch = value } }))
+                        .toggleStyle(.switch).labelsHidden().disabled(plan.device == nil)
+                }
+                divider
+                if first {
+                    DisclosureGroup(isExpanded: $model.showAdvanced) {
+                        audioModes(plan).padding(.top, 8)
+                    } label: {
+                        HStack {
+                            Text("高级设置").font(.headline)
+                            Spacer()
+                            Text(plan.mode == 0 ? "系统默认缓冲" : "音频缓冲 · \(plan.mode) 帧")
+                                .foregroundStyle(.secondary).font(.callout)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("音频缓冲").font(.headline)
+                        audioModes(plan)
+                    }
+                }
+            }
+        }
+    }
+    private func audioModes(_ plan: SetupPlan) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+                    Picker("音频缓冲", selection: Binding(get: { model.plan?.mode ?? 0 },
+                        set: { value in model.edit { $0.mode = value } })) {
+                        Text("系统默认").tag(0)
+                        Text("均衡 · 256 帧").tag(256)
+                        Text("低延迟 · 128 帧").tag(128)
+                    }.pickerStyle(.segmented).labelsHidden().disabled(plan.device == nil)
+                    Group {
+                        switch plan.mode {
+                        case 128: Text("出现欠载会尝试退回 256 帧。可能影响共用设备的其他应用。")
+                        case 256: Text("适合遇到卡顿或爆音时使用。可能影响共用设备的其他应用。")
+                        default: Text("初次使用建议保留系统默认。需要降低延迟时可选 128 帧。")
+                        }
+                    }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    @ViewBuilder private func guidance(_ p: SetupPlan) -> some View {
+        let snap = p.snapshot
+        if snap.eligible.isEmpty {
+            Label("在「音频 MIDI 设置」中检查输出格式，需支持 48,000 Hz 双声道。更改后请刷新。",
+                  systemImage: "info.circle").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if snap.playing && p.changed {
+            Label("请先停止播放再刷新。若应用暂停后仍占用音频，请退出该应用再保存。",
+                  systemImage: "pause.circle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if p.device == nil {
+            Label(first ? "有多台兼容的显示器，请手动选择一台。" : "请接回已保存的显示器，或手动选择新的输出。",
+                  systemImage: "info.circle").foregroundStyle(.secondary)
+        } else if !snap.driverReady && snap.saved != nil && !p.changed {
+            Label("设置已保存，正在等待驱动。可重新检测，首次安装后可能需要重启 Mac。",
+                  systemImage: "clock").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if model.route?.isActive == true {
+            Label("保存后继续使用显示器音量。", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+        } else {
+            Label("启用前请调低显示器音量。启用后，系统声音和跟随它的提示音都会切到显示器。",
+                  systemImage: "speaker.wave.2").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private func check(_ r: OutputRoute) -> some View {
+        Panel {
+            HStack {
+                Label(model.verified ? "检测到音量变化" : "系统音量", systemImage: model.verified
+                      ? "checkmark.circle.fill" : (r.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"))
+                    .font(.headline).foregroundStyle(model.verified ? Color.green : Color.primary)
+                Spacer()
+                if r.muted { Text("已静音") }
+                else if let v = r.volume { Text("\(Int((v * 100).rounded()))%").monospacedDigit() }
+                Button(model.checking ? "停止检查" : "检查音量键") {
+                    if model.checking { model.stopCheck() } else { model.checkKeys() }
+                }.disabled(model.busy)
+            }
+            if let level = r.volume {
+                ProgressView(value: Double(r.muted ? 0 : min(1, max(0, level))))
+                    .accessibilityLabel("软件音量")
+            }
+            Text(model.checking ? "请在 15 秒内按一下音量减小键或静音键。检查不会播放声音。" :
+                    (model.verified ? "系统已响应。实际出声请用常用的播放器确认。" :
+                        model.plan?.snapshot.status ?? ""))
+                .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+        }
+    }
+}
+
+#if !SETUP_PREVIEW
+final class WindowDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+@main
+struct DisplayVolumeApp: App {
+    @NSApplicationDelegateAdaptor(WindowDelegate.self) var delegate
+    @StateObject private var model = SetupModel()
+    var body: some Scene {
+        Window("Display Volume Lab", id: "settings") {
+            SetupView(model: model)
+                .onAppear { model.start() }
+                .onDisappear { model.stopCheck() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    if model.plan != nil { model.scheduleReload() }
+                }
+        }
+        .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("保存设置") { Task { await model.proceed() } }
+                    .disabled(!model.canContinue || model.plan?.changed != true)
+                    .keyboardShortcut("s")
             }
         }
     }
 }
-
-MainActor.assumeIsolated {
-    let application = NSApplication.shared
-    let settings = Settings()
-    application.setActivationPolicy(.regular)
-    application.delegate = settings
-    withExtendedLifetime(settings) { application.run() }
-}
+#endif

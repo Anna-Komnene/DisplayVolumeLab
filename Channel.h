@@ -14,7 +14,7 @@
 #include <xpc/xpc.h>
 namespace link04 {
 constexpr char service[] = "local.displayvolumelab.Relay";
-constexpr UInt32 version = 0x444c0501, capacity = 32768, limit = 24576, mask = capacity - 1;
+constexpr UInt32 version = 0x444c0502, capacity = 32768, limit = 24576, mask = capacity - 1;
 static_assert(std::atomic<UInt64>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
 struct alignas(128) Channel {
     UInt32 magic = version;
@@ -84,7 +84,7 @@ struct alignas(128) Channel {
             s, sizeof(s),
             "running=%u,target=%s,available=%s,published=%s,priming=%s,queuedFrames=%u,queuedMS=%.3f,"
             "bufferFrames=%u,targetBufferFrames=%u,targetIOFrames=%u,targetIOMS=%.3f,dropped=%llu,underruns=%"
-            "llu,sampleRate=48000,targetStartError=%d,version=0.5.0,writeBlock=%u,written=%llu,read=%llu,"
+            "llu,sampleRate=48000,targetStartError=%d,version=0.5.1,writeBlock=%u,written=%llu,read=%llu,"
             "trimmed=%llu,compressed=%llu,stretched=%llu,guard=%u,phaseFrames=%d,peak=%llu,late=%u,targetID=%"
             "u,waitUS=%d,leadUS=%d,mode=%u,applied=%u,changes=%u,outPeak=%.9g,safety=%u,clients=%u,hooks=%u,"
             "paced=%u",

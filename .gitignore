@@ -19,7 +19,6 @@ xcuserdata/
 *.app/
 *.zip
 *.dmg
-*.pkg
 *.cer
 *.p12
 *.p8

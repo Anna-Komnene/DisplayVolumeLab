@@ -4,7 +4,7 @@
 #include "Receiver.h"
 #include <notify.h>
 #include "Recovery.h"
-#include "MiTarget.h"
+#include "Preferences.h"
 #include <dispatch/dispatch.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -17,10 +17,8 @@ namespace {
 using namespace link04;
 using receiver::shared;
 constexpr char prefs[] = "/Library/Application Support/DisplayVolumeLab/State/target";
-struct Preference {
-    UInt32 format = 0x444c0401, mode = 0;
-    char uid[1024]{};
-};
+using setup::Preference;
+AudioDeviceID justSaved = 0;
 Preference config;
 dispatch_queue_t control;
 xpc_connection_t source = nullptr;
@@ -51,17 +49,15 @@ void arm(bool value) {
 }
 UInt64 now() { return AudioGetCurrentHostTime(); }
 UInt64 ms(UInt64 n) { return AudioConvertNanosToHostTime(n * 1000000ULL); }
-bool allowedMode(UInt64 n) { return !n || n == 128 || n == 256; }
 void load() {
-    Preference p{};
+    std::array<unsigned char, sizeof(Preference) + 1> bytes{};
     int fd = open(prefs, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
         return;
-    auto n = read(fd, &p, sizeof(p));
+    auto n = read(fd, bytes.data(), bytes.size());
     close(fd);
-    if (n == sizeof(p) && p.format == Preference{}.format && allowedMode(p.mode) && p.uid[0] &&
-        !p.uid[sizeof(p.uid) - 1])
-        config = p;
+    if (n > 0)
+        config = setup::decode({bytes.data(), size_t(n)});
 }
 bool save(const Preference &p) {
     char path[] = "/Library/Application Support/DisplayVolumeLab/State/settings.XXXXXX";
@@ -338,7 +334,7 @@ void noScreen() {
     });
 }
 void shouldRoute() {
-    if (!target || !source || !shared || !config.uid[0])
+    if (!source || !shared || !setup::mayRoute(config, target, justSaved))
         return;
     routeUntil = now() + ms(10000);
     notify_post("local.displayvolumelab.route");
@@ -346,19 +342,9 @@ void shouldRoute() {
 void scan() {
     if (manualPark)
         return;
-    auto devices = mi::displayDevices(true);
-    AudioDeviceID found = 0;
-    if (config.uid[0]) {
-        for (auto &d : devices)
-            if (d.uid == config.uid) {
-                if (found) {
-                    found = 0;
-                    break;
-                }
-                found = d.id;
-            }
-    } else
-        found = mi::uniqueMatch(devices);
+    auto found = setup::saved(mi::displayDevices(true), config);
+    if (found != justSaved)
+        justSaved = 0;
     observeDevice(found);
     if (found && !suitable(found))
         found = 0;
@@ -519,6 +505,16 @@ bool consoleUser(xpc_connection_t peer) {
     struct stat st{};
     return stat("/dev/console", &st) == 0 && st.st_uid >= 500 && xpc_connection_get_euid(peer) == st.st_uid;
 }
+// An orphan timer created on launch must not terminate a newly saved setup
+// while its wake notification is in flight. All calls run on control.
+void expireIfDetached() {
+    static UInt64 generation = 0;
+    const auto queued = ++generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), control, ^{
+      if (!source && queued == generation)
+          _Exit(0);
+    });
+}
 void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
     auto reply = xpc_dictionary_create_reply(msg);
     if (!reply)
@@ -527,24 +523,35 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
     if (!consoleUser(peer))
         error = "仅允许当前登录用户更改输出设置。";
     else if (apply) {
+        auto modeField = xpc_dictionary_get_value(msg, "mode");
+        auto autoField = xpc_dictionary_get_value(msg, "autoSwitch");
         auto mode = xpc_dictionary_get_uint64(msg, "mode");
-        auto id = xpc_dictionary_get_uint64(msg, "id");
-        auto selected = mi::identify(UInt32(id), true);
-        if (!id || id > UINT32_MAX || !allowedMode(mode) || !selected.id || selected.uid.empty() ||
-            selected.uid.size() >= sizeof(config.uid) || selected.uid.find('\0') != std::string::npos ||
-            !suitable(selected.id))
-            error = "目标或缓冲设置无效，请刷新。";
+        auto devices = mi::displayDevices(true);
+        const auto id = setup::resolve(devices, msg);
+        // Re-read the resolved object immediately before persisting it.
+        // An object number may have been reused during a hot-plug.
+        const auto selected = mi::identify(id, true);
+        if (!modeField || xpc_get_type(modeField) != XPC_TYPE_UINT64 || !setup::allowedMode(mode) ||
+            (autoField && xpc_get_type(autoField) != XPC_TYPE_BOOL))
+            error = "缓冲或自动切换设置无效，请重新选择。";
+        else if (!id || !selected.id || setup::resolve({&selected, 1}, msg) != id || !suitable(id))
+            error = "显示器连接或音频格式已变化，请刷新后重新选择。";
         else if (shared && shared->running.load())
             error = "请暂停正在播放的音频，再保存设置。";
         else {
             Preference p;
             p.mode = UInt32(mode);
+            p.autoSwitch = autoField ? UInt32(xpc_bool_get_value(autoField)) : config.autoSwitch;
             std::memcpy(p.uid, selected.uid.c_str(), selected.uid.size() + 1);
             if (!save(p))
                 error = "无法保存本地配置。";
             else {
                 halt();
                 config = p;
+                // Revoke outstanding grants before the new setting is visible.
+                routeUntil = 0;
+                justSaved = id;
+                manualPark = false;
                 fallback = false;
                 scan();
                 announce();
@@ -553,16 +560,30 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
     }
     if (!error && !apply)
         scan();
-    if (!error && !shared && target)
+    if (!error && !shared) {
+        expireIfDetached();
+        // Both an unconfigured driver and a disconnected display can leave
+        // the HAL parked. Waking it does not start an audio stream.
         notify_post("local.displayvolumelab.wake");
+    }
     xpc_dictionary_set_bool(reply, "ok", !error);
     if (error)
         xpc_dictionary_set_string(reply, "error", error);
     else {
         xpc_dictionary_set_uint64(reply, "id", target);
         xpc_dictionary_set_uint64(reply, "mode", config.mode);
+        xpc_dictionary_set_bool(reply, "configured", config.configured());
+        xpc_dictionary_set_bool(reply, "autoSwitch", config.autoSwitch != 0);
+        xpc_dictionary_set_bool(reply, "driverReady", source && shared && !parkToken);
+        xpc_dictionary_set_bool(reply, "playing", shared && shared->running.load() != 0);
+        if (config.configured() && monitored)
+            setup::describe(reply, config.uid);
         char state[320];
-        if (!shared)
+        if (!config.configured())
+            snprintf(state, sizeof(state), "请选择显示器并保存设置。");
+        else if (!monitored)
+            snprintf(state, sizeof(state), "已保存的显示器未连接，接入后请刷新。");
+        else if (!shared)
             snprintf(state, sizeof(state), "转发服务就绪，等待系统加载音频驱动。");
         else if (!target)
             snprintf(state, sizeof(state), "未找到已选显示器，请检查连接和音频格式。");
@@ -584,10 +605,7 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
     if (xpc_get_type(msg) == XPC_TYPE_ERROR) {
         if (peer == source) {
             releaseSource();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), control, ^{
-              if (!source)
-                  _Exit(0);
-            });
+            expireIfDetached();
         }
         return;
     }
@@ -627,7 +645,8 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
         auto reply = xpc_dictionary_create_reply(msg);
         if (!reply)
             return;
-        bool ok = consoleUser(peer) && target && shared && source && routeUntil > now() &&
+        bool ok = consoleUser(peer) && shared && source && routeUntil > now() &&
+                  setup::mayRoute(config, target, justSaved) &&
                   xpc_dictionary_get_uint64(msg, "id") == target;
         if (ok)
             routeUntil = 0;
@@ -729,11 +748,8 @@ int main() {
     xpc_connection_resume(listener);
     // Settings/route requests with no driver attached must not leave an
     // orphaned relay running. A later attach starts the Mach service again.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), control, ^{
-      if (!source)
-          _Exit(0);
-    });
     dispatch_async(control, ^{
+      expireIfDetached();
       AudioObjectPropertyAddress a{kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, 0};
       AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, change, nullptr);
       scan();

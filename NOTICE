@@ -1,4 +1,4 @@
-Display Volume Lab 0.5.0
+Display Volume Lab 0.5.1
 Experimental independent adaptation of the Mac Display Volume audio driver.
 Upstream project by boyan01, Copyright 2026, Apache License 2.0
 https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138
@@ -38,3 +38,6 @@ The repository includes the original upstream license file verbatim in
 licenses/UPSTREAM.txt. The source revision identified above names Apache 2.0
 but abbreviates portions of its text. LICENSE contains the complete Apache
 License 2.0 for this project. Upstream notices and terms are retained.
+
+Version 0.5.1 introduces explicit first-run display selection, a reversible
+output switch, a live volume-key check, an application icon, and setup tests.

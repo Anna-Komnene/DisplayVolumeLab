@@ -1,0 +1,59 @@
+# 安装与排障
+
+## 先确认是否适合
+
+项目仍处于开发预览阶段。安装会修改所有用户共用的音频驱动和转发服务。每个图形登录会话有一个按需接管工具，只有前台用户可以提交设置，显示器目标与缓冲设置在本机共用。没有驱动签名条件时，可以运行离线测试或阅读界面预览。
+
+- 需要 Apple Silicon 和 macOS 15 或更新版本。使用完整版 Xcode，完成首次启动设置。运行 `./Setup.command --check` 检查本机开发签名。若有多个身份，请在本机用 `DVL_IDENTITY` 指定拟使用的 Apple Development 身份。切勿在反馈中粘贴身份信息。
+- 需要 Core Audio 报告为 HDMI 或 DisplayPort 的输出，单流、48 kHz、双声道 Float32，块长最多 2048 帧。USB-C 转接器取决于系统枚举结果。
+- 切换之前先暂停音频，使用遥控器把显示器音量调到舒适上限。音量键只影响经由虚拟输出发送的声音。
+
+## 从源码安装
+
+在源码目录中运行 `./Setup.command`。它使用临时目录完成离线测试、图标生成、Xcode 构建、签名和驱动加载探针，通过后才打开 macOS 安装器。脚本以普通用户身份运行，管理员验证在安装器中完成。若只需要本机的安装包，可使用 `./Setup.command --package-only`。请保留系统安全保护，遇到阻止时不要关闭 Gatekeeper 或系统完整性保护。
+
+安装包会替换同路径的旧版组件。升级前请备份旧版，退出设置应用并记录当前输出。安装完成后建议重启，让 Core Audio 载入与服务匹配的驱动。0.5.1 可以读取 0.5.0 的旧偏好。使用新版本保存后配置格式会更新，回退时建议同时恢复更新前的配置。
+
+| 组件 | 用途 |
+| --- | --- |
+| `/Applications/Display Volume Lab.app` | 设置窗口和 displayctl |
+| `/Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver` | 虚拟输出和系统音量 |
+| `/Library/LaunchDaemons/local.displayvolumelab.Relay.plist` | 注册系统级转发服务 |
+| `/Library/LaunchAgents/local.displayvolumelab.Route.plist` | 接屏时在前台用户会话中切换输出 |
+| `/Library/Application Support/DisplayVolumeLab` | 服务、工具和本机私有偏好目录 State |
+
+## 使用与排障
+
+**只有一台显示器，想保留系统默认缓冲。** 直接点「启用显示器音量」，无需来回切换档位。首次配置保存的是物理设备标识。若选择「仅保存」，当前系统输出保持原样。重新连接或重新发布设备时，系统依据自动切换选项处理。
+
+**没有显示器或显示不兼容。** 检查线缆、扩展坞与显示器音频支持，在「音频 MIDI 设置」中确认有对应的输出及 48,000 Hz 双声道格式，再回到窗口刷新。设备编号可能在重新连接时变化。两台同名的屏幕可以分开接入，帮助确认目标。
+
+**提示驱动未就绪。** 先点「重新检测」。检查是否完整安装同版本驱动、应用和服务，是否允许后台项目运行。更新后若仍加载旧驱动，请重启再试。本地加载探针通过并不能保证系统音频进程也接受该签名。
+
+**无法保存。** 先停止使用虚拟输出的播放或录音应用再刷新。某些游戏和浏览器暂停画面后仍持续输出静音。验证时不要强制退出未保存的应用。
+
+**能调音量但听不到。** 检查音量和静音、显示器遥控器以及播放器内选择的声卡。使用系统默认输出，或在播放器里直接选择 Display Volume Lab。检查音量键时只读取软件音量与静音变化，无法验证扬声器出声。
+
+**断音或卡顿。** 优先切回系统默认缓冲，再试 256 帧。先排查采样率或其他音频客户端占用。若要临时停用，请先关闭自动切换并保存，然后选回其他声音输出。切回直连 HDMI 前请调低硬件音量。
+
+## 本机检查
+
+```sh
+"/Applications/Display Volume Lab.app/Contents/MacOS/displayctl" list
+cd "/Library/Application Support/DisplayVolumeLab"
+./DisplayWatch --check
+./measure05 report
+```
+
+`displayctl list` 会请求服务响应。断开期间若要观察进程是否退出，请改用 `./bench05 parked 15`。诊断工具不上传样本或设备清单。共享设置文件保留所选设备 UID。手动启用时，恢复原输出所需的设备标识仅写入当前用户的本机偏好。
+
+## 卸载
+
+先暂停播放，在系统声音设置中选回其他可用输出，等待设备缓冲恢复并退出设置应用。可以由管理员注销当前登录用户的接管工具以及系统服务，然后将上表五个项目移至备份目录并重新启动。其他用户已登录时请先让他们退出会话。
+
+```sh
+launchctl bootout "gui/$(id -u)/local.displayvolumelab.Route"
+sudo launchctl bootout system/local.displayvolumelab.Relay
+```
+
+注销启动项不会删除文件。如果希望保留显示器选择，请备份安装目录中的 State。请勿删除整个 HAL 或 LaunchDaemons 目录。
