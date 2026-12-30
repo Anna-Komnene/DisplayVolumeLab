@@ -364,7 +364,7 @@ void announce() {
     xpc_connection_send_message(source, msg);
     xpc_release(msg);
 }
-void halt() {
+void halt(bool drained = false) {
     leaveMixer();
     if (proc) {
         const OSStatus stop = AudioDeviceStop(target, proc);
@@ -381,7 +381,10 @@ void halt() {
         shared->active = false;
         shared->applied = 0;
         shared->physical = frames(target);
-        shared->advance(shared->write.load());
+        // An idle teardown can race the first write of a new session.
+        // Only discard audio on a forced stop or physical route change.
+        if (!drained)
+            shared->advance(shared->write.load());
         receiver::reset();
     }
     arm(false);
@@ -551,6 +554,7 @@ bool exclusiveOutput(AudioDeviceID id) {
 void start() {
     if (!target || !profileReady() || proc)
         return;
+    const auto began = now();
     UInt32 other = 1;
     busy = !mi::read(target, kAudioDevicePropertyDeviceIsRunningSomewhere, other) || other;
     lastBusyCheck = now();
@@ -563,11 +567,17 @@ void start() {
     dryAtStart = shared->dry.load();
     recovery = {};
     tune(fallback && config.mode == 128 ? 256 : config.mode);
-    manageMixer(true);
+    const auto tuned = now();
+    shared->setupUS = UInt32(AudioConvertHostTimeToNanos(tuned - began) / 1000);
     OSStatus err = AudioDeviceCreateIOProcID(target, receiver::render, nullptr, &proc);
+    const auto created = now();
+    shared->createUS = UInt32(AudioConvertHostTimeToNanos(created - tuned) / 1000);
     if (!err) {
-        receiver::lastCallback = now();
+        receiver::lastCallback = created;
+        shared->startTime = created;
+        shared->callbackUS = shared->initialFrames = 0;
         err = AudioDeviceStart(target, proc);
+        shared->startUS = UInt32(AudioConvertHostTimeToNanos(now() - created) / 1000);
     }
     if (err) {
         halt();
@@ -577,6 +587,9 @@ void start() {
         return;
     }
     shared->active = true;
+    // Process discovery and virtual clock pacing can run while HDMI wakes.
+    // Never block the producer or an I/O callback on another device.
+    manageMixer(true);
 }
 void tick() {
     if (!shared)
@@ -640,8 +653,16 @@ void tick() {
         if (proc) {
             if (!stopAt)
                 stopAt = now() + ms(800);
-            if (now() >= stopAt)
-                halt();
+            if (now() >= stopAt && !shared->running) {
+                // An unusually deep cold wake can exceed the idle grace
+                // period. Allow the tail to drain, with a bounded timeout.
+                const bool empty = !shared->queued();
+                if (empty || now() - stopAt > ms(1200)) {
+                    halt(empty);
+                    if (shared->running || shared->queued())
+                        arm(true);
+                }
+            }
         }
     }
 }

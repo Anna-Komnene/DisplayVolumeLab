@@ -80,7 +80,7 @@ Pair online() {
     if (!v)
         return {};
     const auto status = "," + mi::stringProperty(v, 'stat') + ",";
-    if (status.find(",version=0.6.0,") == std::string::npos ||
+    if (status.find(",version=0.6.1,") == std::string::npos ||
         status.find(",published=yes,") == std::string::npos ||
         status.find(",available=yes,") == std::string::npos)
         return {};

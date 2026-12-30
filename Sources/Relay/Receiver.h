@@ -79,6 +79,11 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
                 std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
         return noErr;
     }
+    if (!s->actual.load(std::memory_order_relaxed)) {
+        const auto started = s->startTime.load();
+        s->callbackUS = started && now > started ? UInt32(AudioConvertHostTimeToNanos(now - started) / 1000) : 0;
+        s->initialFrames = s->queued();
+    }
     s->actual = n;
     if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
         s->lead = int(AudioConvertHostTimeToNanos(future->mHostTime - now) / 1000);
@@ -87,12 +92,14 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
     const auto pos = s->read.load(), rendered = s->rendered.load();
     FillOutputBufferList(out, n);
     const auto end = s->read.load();
-    if (end == pos + n && s->rendered.load() == rendered + n) {
-        // Four timestamps per callback estimate mean input residence, including split blocks.
+    if (end >= pos + n && end <= pos + n + (n + 127) / 128 &&
+        s->rendered.load() == rendered + n) {
+        // Include the small extra advance during fractional catch-up. Exclude
+        // pruning and whole-cycle edits where a linear estimate is misleading.
         UInt64 elapsed = 0;
         unsigned valid = 0;
         for (unsigned j = 0; j < 4; j++) {
-            auto stamp = s->stamp[((pos + (2 * j + 1) * n / 8) & link04::mask) / Channel::group].load(
+            auto stamp = s->stamp[((pos + (2 * j + 1) * (end - pos) / 8) & link04::mask) / Channel::group].load(
                 std::memory_order_relaxed);
             if (stamp && now > stamp) {
                 elapsed += now - stamp;

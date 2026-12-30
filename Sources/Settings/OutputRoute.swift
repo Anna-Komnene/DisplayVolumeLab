@@ -58,7 +58,7 @@ struct RouteSession: Equatable {
             let items = fields.filter { $0.hasPrefix(prefix) }
             return items.count == 1 ? items[0].dropFirst(prefix.count) : nil
         }
-        guard value("version=") == "0.6.0", value("published=") == "yes", value("available=") == "yes",
+        guard value("version=") == "0.6.1", value("published=") == "yes", value("available=") == "yes",
               let target = value("targetID="), let relayID = UInt32(target), relayID != 0,
               let generation = value("routeEpoch="), let epoch = UInt64(generation), epoch != 0 else { return nil }
         self.relayID = relayID

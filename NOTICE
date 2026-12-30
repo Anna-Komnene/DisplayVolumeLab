@@ -60,6 +60,10 @@ routing and profile synchronization between the HAL and the relay.
 Sources/Shared/Profiles.h and Sources/Shared/Routing.h are original
 contributions under LicenseRef-MITNC-1.1.
 
+Version 0.6.1 guards stereo cycle matching, adds fractional clock correction
+and cold-onset smoothing, and revises HDMI startup and tail drainage.
+Sources/Relay/Timing.h is an original contribution under LicenseRef-MITNC-1.1.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

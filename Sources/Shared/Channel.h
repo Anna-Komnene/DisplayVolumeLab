@@ -17,7 +17,7 @@ namespace link04 {
 constexpr char service[] = "local.displayvolumelab.Relay";
 // Leave space for a cold HDMI start after a system audio restart. The
 // emergency cap is independent of the receiver's normal one-block threshold.
-constexpr UInt32 version = 0x444c0601, capacity = 65536, limit = 49152, mask = capacity - 1;
+constexpr UInt32 version = 0x444c0610, capacity = 65536, limit = 49152, mask = capacity - 1;
 static_assert(std::has_single_bit(capacity) && capacity - limit >= 2 * 2048);
 static_assert(std::atomic<UInt64>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
 struct GainSnapshot {
@@ -41,6 +41,9 @@ struct alignas(128) Channel {
     std::atomic<bool> active{false}, prime{true}, protect{false};
     std::atomic<float> peakOut{0};
     std::atomic<UInt32> clients{0}, hooks{0}, paced{0};
+    // Last cold start, in microseconds. No audio data or device identity.
+    std::atomic<UInt64> startTime{0};
+    std::atomic<UInt32> setupUS{0}, createUS{0}, startUS{0}, callbackUS{0}, initialFrames{0};
     // Keep timestamps per group of 16 frames. Core Audio's normal block
     // sizes are multiples of 16. For irregular sizes record the first stamp.
     static constexpr UInt32 group = 16;
@@ -122,17 +125,18 @@ struct alignas(128) Channel {
             s, sizeof(s),
             "running=%u,target=%s,available=%s,published=%s,priming=%s,queuedFrames=%u,queuedMS=%.3f,"
             "bufferFrames=%u,targetBufferFrames=%u,targetIOFrames=%u,targetIOMS=%.3f,dropped=%llu,underruns=%"
-            "llu,sampleRate=48000,targetStartError=%d,version=0.6.0,writeBlock=%u,written=%llu,read=%llu,"
+            "llu,sampleRate=48000,targetStartError=%d,version=0.6.1,writeBlock=%u,written=%llu,read=%llu,"
             "trimmed=%llu,compressed=%llu,stretched=%llu,guard=%u,phaseFrames=%d,peak=%llu,late=%u,targetID=%"
             "u,waitUS=%d,leadUS=%d,mode=%u,applied=%u,changes=%u,outPeak=%.9g,safety=%u,clients=%u,hooks=%u,"
-            "paced=%u,routeEpoch=%llu",
+            "paced=%u,routeEpoch=%llu,setupUS=%u,createUS=%u,startUS=%u,callbackUS=%u,initialFrames=%u",
             running.load(), active.load() ? "yes" : "no", ok ? "yes" : "no", ok ? "yes" : "no",
             prime.load() ? "yes" : "no", q, q / 48., width.load(), physical.load(), actual.load(),
             actual.load() / 48., dropped.load(), dry.load(), error.load(), width.load(), write.load(),
             rendered.load(), trim.load(), shorter.load(), longer.load(), UInt32(protect.load()), phase.load(),
             peak.load(), late.load(), id.load(), wait.load(), lead.load(), requested.load(), applied.load(),
             changes.load(), double(peakOut.load()), safety.load(), clients.load(), hooks.load(),
-            paced.load(), routeEpoch.load());
+            paced.load(), routeEpoch.load(), setupUS.load(), createUS.load(), startUS.load(),
+            callbackUS.load(), initialFrames.load());
         return CFStringCreateWithCString(nullptr, s, kCFStringEncodingUTF8);
     }
 };
