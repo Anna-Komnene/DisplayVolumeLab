@@ -50,6 +50,11 @@ swiftBuild -D SETUP_PREVIEW -parse-as-library Sources/Settings/Settings.swift So
 "$out/FlowTests"
 xcrun swift -module-cache-path "$out/swift-cache" Tools/MakeIcon.swift "$app/Resources/AppIcon.icns"
 compile -fobjc-arc -framework Foundation Sources/CLI/DisplayCtl.mm -o "$app/MacOS/displayctl"
-swiftBuild -framework AppKit -framework SwiftUI Sources/Settings/Settings.swift Sources/Settings/OutputRoute.swift Sources/Settings/SetupPlan.swift -o "$app/MacOS/DisplayVolumeSettings"
+swiftBuild -parse-as-library Sources/Settings/OutputRoute.swift Sources/Settings/Maintenance.swift Tests/MaintenanceTests.swift -o "$out/MaintenanceTests"
+"$out/MaintenanceTests"
+xcrun clang++ -std=c++20 -O2 -arch arm64 -mmacosx-version-min=15.0 -Wall -Wextra -Werror -ISources/Shared \
+    -c Sources/Settings/VolumeCheck.cpp -o "$out/VolumeCheck.o"
+swiftBuild -D DVL_VOLUME_CHECK -import-objc-header Sources/Settings/VolumeCheck.h "$out/VolumeCheck.o" -lc++ \
+    -framework AppKit -framework SwiftUI Sources/Settings/Maintenance.swift Sources/Settings/Settings.swift Sources/Settings/OutputRoute.swift Sources/Settings/SetupPlan.swift -o "$app/MacOS/DisplayVolumeSettings"
 plutil -lint "$app/Info.plist" "$drv/Info.plist" "$root/Library/LaunchDaemons/local.displayvolumelab.Relay.plist"
 echo "Output $out"

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume Lab 0.6. Client HAL calls live in this unprivileged process.
+// Display Volume Lab 0.7. Client HAL calls live in this unprivileged process.
 // The control queue owns the device lifecycle, preferences and XPC connections.
 #include "Receiver.h"
 #include <notify.h>
 #include "Recovery.h"
 #include "Standby.h"
 #include "Profiles.h"
+#include "NativeVolume.h"
 #include <cerrno>
 #include <dispatch/dispatch.h>
 #include <sys/stat.h>
@@ -202,7 +203,13 @@ bool suitable(AudioDeviceID id) {
     auto n = frames(id);
     return id && n && n <= 2048 && mi::read(id, kAudioDevicePropertyDeviceIsAlive, alive) && alive &&
            mi::read(id, kAudioDevicePropertyNominalSampleRate, rate) && std::abs(rate - 48000.) < 1. &&
-           mi::supportsStereo(id);
+           mi::supportsStereo(id) && mi::volumeSupport(id) == mi::VolumeSupport::fixed;
+}
+bool stillBound() {
+    if (!target || !config.configured())
+        return false;
+    const auto current = mi::identify(target, true);
+    return current.id == target && current.uid == config.uid && suitable(target);
 }
 bool setFrames(AudioDeviceID id, UInt32 n) {
     if (!id || !n)
@@ -371,7 +378,10 @@ void observeDevice(AudioDeviceID id) {
             continue;
         listen(d, kAudioDevicePropertyDeviceIsAlive, d == id, change);
         listen(d, kAudioDevicePropertyNominalSampleRate, d == id, change);
-        listen(d, kAudioDevicePropertyStreams, d == id, change, kAudioObjectPropertyScopeOutput);
+        listen(d, kAudioObjectPropertyControlList, d == id, change);
+        for (auto selector : std::array<UInt32, 4>{kAudioDevicePropertyStreams, kAudioDevicePropertyStreamConfiguration,
+                              kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyControlList})
+            listen(d, selector, d == id, change, kAudioObjectPropertyScopeOutput);
     }
     listen(current, kAudioStreamPropertyVirtualFormat, true, change);
     monitored = id;
@@ -500,17 +510,16 @@ void scan() {
         shared->advance(shared->write.load());
     withdrawing = false;
     auto devices = mi::displayDevices(true);
-    const auto selected = profiles.choose(devices, target ? activeProfile : 0);
+    const auto choice = profiles.selectOutput(devices, target ? activeProfile : 0, suitable);
+    const auto selected = choice.index;
     const auto chosen = profiles.entries.empty() ? Preference{} : profiles.entries[selected].binding;
-    auto found = setup::saved(devices, chosen);
+    const auto found = choice.target;
     if (found != justSaved)
         justSaved = 0;
-    observeDevice(found);
-    if (found && !suitable(found))
-        found = 0;
+    observeDevice(choice.monitor);
     // A new physical output must never inherit the previous output's stream.
     // Withdraw the virtual endpoint before a different saved profile appears.
-    if (target && (selected != activeProfile || !found)) {
+    if (target && (selected != activeProfile || found != target)) {
         captureGain();
         halt();
         target = 0;
@@ -592,6 +601,16 @@ void start() {
     if (!target || !profileReady() || proc)
         return;
     const auto began = now();
+    // A dock can change the control set without changing the device ID.
+    // Never tune or open the physical endpoint on a stale saved capability.
+    if (!stillBound()) {
+        scan();
+        if (target && !proc) {
+            retryAt = now() + ms(200);
+            arm(true);
+        }
+        return;
+    }
     UInt32 other = 1;
     busy = !mi::read(target, kAudioDevicePropertyDeviceIsRunningSomewhere, other) || other;
     lastBusyCheck = now();
@@ -610,11 +629,19 @@ void start() {
     const auto created = now();
     shared->createUS = UInt32(AudioConvertHostTimeToNanos(created - tuned) / 1000);
     if (!err) {
-        receiver::lastCallback = created;
-        shared->startTime = created;
+        // Request the virtual mixer clock before opening HDMI. A device
+        // start may itself run many callbacks before returning to us.
+        manageMixer(true);
+        const auto opening = now();
+        receiver::lastCallback = opening;
+        shared->startTime = opening;
+        shared->createUS = UInt32(AudioConvertHostTimeToNanos(opening - tuned) / 1000);
         shared->callbackUS = shared->initialFrames = 0;
+        receiver::gStartupUntil.store(UINT64_MAX, std::memory_order_release);
         err = AudioDeviceStart(target, proc);
-        shared->startUS = UInt32(AudioConvertHostTimeToNanos(now() - created) / 1000);
+        const auto opened = now();
+        receiver::gStartupUntil.store(opened + ms(24), std::memory_order_release);
+        shared->startUS = UInt32(AudioConvertHostTimeToNanos(opened - opening) / 1000);
     }
     if (err) {
         halt();
@@ -624,9 +651,9 @@ void start() {
         return;
     }
     shared->active = true;
-    // Process discovery and virtual clock pacing can run while HDMI wakes.
-    // Never block the producer or an I/O callback on another device.
-    manageMixer(true);
+    // A client may have joined during a prewarm or slow device start.
+    if (!paceDevice)
+        manageMixer(true);
 }
 void tick() {
     if (!shared)
@@ -642,7 +669,10 @@ void tick() {
         if (resume)
             manageMixer(true);
         stopAt = 0;
-        arm(true);
+        // Keep short recovery intervals during start, contention or a dry
+        // callback. In steady state player changes already wake us via HAL.
+        const bool steady = proc && paceDevice && !busy && !shared->protect && !shared->prime;
+        arm(true, steady ? 250 : 100);
         if (!proc && t >= retryAt)
             start();
         if (proc && busy && config.mode && t > lastBusyCheck + ms(1000)) {
@@ -797,7 +827,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
                 error = "接管策略或音量上限无效。";
             else if (policyField) {
                 p.policy = UInt32(xpc_uint64_get_value(policyField));
-                p.protect = xpc_bool_get_value(protectField);
+                p.protect = true; // Always protect accessories, including legacy settings.
                 p.limit(UInt32(xpc_uint64_get_value(capField)));
             } else if (autoField)
                 p.policy = xpc_bool_get_value(autoField) ? setup::onConnect : setup::manual;
@@ -808,6 +838,8 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             auto next = profiles;
             if (!error && !next.select(p))
                 error = "无法新增显示器，请检查设置或已保存数量。";
+            if (!error && mi::volumeSupport(id) != mi::VolumeSupport::fixed)
+                error = "无法确认这台显示器需要软件音量，请重新检测。";
             if (!error && !save(next, true))
                 error = "无法保存本地配置。";
             if (!error) {
@@ -842,6 +874,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
     else {
         xpc_dictionary_set_uint64(reply, "id", target);
         xpc_dictionary_set_uint64(reply, "mode", config.mode);
+        xpc_dictionary_set_bool(reply, "nativeGuard", true);
         xpc_dictionary_set_bool(reply, "ultra", ultra());
         xpc_dictionary_set_bool(reply, "configured", config.configured());
         xpc_dictionary_set_bool(reply, "autoSwitch", config.autoSwitch != 0);
@@ -854,7 +887,7 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             xpc_dictionary_set_uint64(item, "mode", p.binding.mode);
             xpc_dictionary_set_bool(item, "ultra", p.ultra);
             xpc_dictionary_set_uint64(item, "policy", p.policy);
-            xpc_dictionary_set_bool(item, "protect", p.protect);
+            xpc_dictionary_set_bool(item, "protect", true);
             xpc_dictionary_set_uint64(item, "cap", p.cap);
             xpc_dictionary_set_double(item, "volume", std::max(p.left, p.right));
             xpc_dictionary_set_bool(item, "muted", p.muted);
@@ -870,9 +903,11 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
         if (writeError)
             snprintf(state, sizeof(state), "本地偏好读写失败，请检查权限并重新保存设置。");
         else if (!config.configured())
-            snprintf(state, sizeof(state), "请选择显示器并保存设置。");
+            snprintf(state, sizeof(state), "请启用显示器音量键。");
         else if (!monitored)
             snprintf(state, sizeof(state), "已保存的显示器未连接，接入后请刷新。");
+        else if (!target && mi::volumeSupport(monitored) == mi::VolumeSupport::native)
+            snprintf(state, sizeof(state), "这台显示器支持系统音量，无需启用。");
         else if (!shared)
             snprintf(state, sizeof(state), "转发服务就绪，等待系统加载音频驱动。");
         else if (!target)
@@ -946,12 +981,12 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
             return;
         bool ok = consoleUser(peer) && shared && source && routeUntil > now() &&
                   setup::mayRoute(config, target, justSaved) &&
-                  xpc_dictionary_get_uint64(msg, "id") == target;
+                  xpc_dictionary_get_uint64(msg, "id") == target && stillBound();
         if (ok) {
             routeUntil = 0;
             const auto &p = profiles.entries[activeProfile];
             xpc_dictionary_set_uint64(reply, "policy", p.policy);
-            xpc_dictionary_set_bool(reply, "protect", p.protect);
+            xpc_dictionary_set_bool(reply, "protect", true);
         }
         xpc_dictionary_set_bool(reply, "ok", ok);
         xpc_connection_send_message(peer, reply);

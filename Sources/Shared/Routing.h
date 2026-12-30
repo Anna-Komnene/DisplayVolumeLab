@@ -39,8 +39,9 @@ struct Grant {
     bool allows(Output output) const {
         if (policy == 2)
             return output == Output::speaker;
-        return policy == 1 && (output == Output::speaker || output == Output::target ||
-                               (!protect && output == Output::accessory));
+        // Even a legacy profile with protection disabled cannot take audio
+        // from headphones, another screen, or an unclassified output.
+        return policy == 1 && (output == Output::speaker || output == Output::target);
     }
 };
 

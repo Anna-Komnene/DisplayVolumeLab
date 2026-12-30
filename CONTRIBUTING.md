@@ -30,16 +30,19 @@ flowchart LR
 | 播放、时钟、欠载与缓冲恢复 | [RelayService.cpp](Sources/Relay/RelayService.cpp) · [Receiver.h](Sources/Relay/Receiver.h) · [Relay.h](Sources/Relay/Relay.h) | [StreamTests.cpp](Tests/StreamTests.cpp) · [RecoveryTests.cpp](Tests/RecoveryTests.cpp) |
 | 启动音质、保活与续播 | [Timing.h](Sources/Relay/Timing.h) · [Standby.h](Sources/Relay/Standby.h) · [Relay.h](Sources/Relay/Relay.h) | [StartupTests.cpp](Tests/StartupTests.cpp) · [StandbyTests.cpp](Tests/StandbyTests.cpp) · [ResumeTests.cpp](Tests/ResumeTests.cpp) |
 | 首次设置、预设编辑与切换确认 | [设置应用](Sources/Settings/) · [DisplayCtl.mm](Sources/CLI/DisplayCtl.mm) | [SetupTests.swift](Tests/SetupTests.swift) · [FlowTests.swift](Tests/FlowTests.swift) |
+| 原生音量识别与目标筛选 | [NativeVolume.h](Sources/Shared/NativeVolume.h) · [VolumeCheck.cpp](Sources/Settings/VolumeCheck.cpp) | [NativeVolumeTests.cpp](Tests/NativeVolumeTests.cpp) · [EligibilityTests.cpp](Tests/EligibilityTests.cpp) |
+| 手动检查更新与卸载 | [Maintenance.swift](Sources/Settings/Maintenance.swift) | [MaintenanceTests.swift](Tests/MaintenanceTests.swift) |
 | 多屏选择、音量上限与旧偏好迁移 | [Profiles.h](Sources/Shared/Profiles.h) · [Preferences.h](Sources/Shared/Preferences.h) | [ProfileTests.cpp](Tests/ProfileTests.cpp) · [PreferenceTests.cpp](Tests/PreferenceTests.cpp) |
 | 自动接管、耳机保护与撤销 | [DisplayWatch.cpp](Sources/CLI/DisplayWatch.cpp) · [Routing.h](Sources/Shared/Routing.h) · [OutputRoute.swift](Sources/Settings/OutputRoute.swift) | [RoutePolicyTests.cpp](Tests/RoutePolicyTests.cpp) · [OutputRouteTests.swift](Tests/OutputRouteTests.swift) |
 | 本机工具、签名和安装 | [Tools](Tools/) · [Scripts](Scripts/) · [Packaging](Packaging/) | `./Setup.command --check` 和本地 `--package-only` |
 
 ## 修改设备选择和接管逻辑
 
-应用可以记住多台显示器，每次向一台转发声音。调试时要分开检查两个动作。
+0.7.0 本地版只接管系统无法调音量的显示器。应用可以记住多台显示器，每次向一台转发声音。调试时请分别核对以下环节。
 
-1. **转发服务选择物理设备。** 当前屏幕仍可用时，插入另一台屏幕不会替换它。首选屏幕断开后，只有唯一匹配的自动候选屏幕可以接替。显示器的音量、静音、声道平衡、音量上限、启动方式、缓冲与接管策略保存在本机共享预设中。
-2. **前台用户切换系统输出。** 自动接管须先领取一次性授权，再按策略检查当前输出。耳机保护开启时，接入即切换仅接受已确认的内置扬声器或目标显示器的直连音频。独立设置的提示音输出保持原样。手动和自动切换共用当前用户的撤销记录，显示器切换或驱动重新连接后，旧记录随 `routeEpoch` 变化而失效。
+1. **只读检测音量支持。** 在控制线程调用 `mi::volumeSupport`。检测系统主音量、虚拟主音量、各声道和输出音量控件的可写性。只有 `fixed` 可以继续，`native` 与 `unknown` 都应跳过。只读音量、静音或平衡控件不能证明音量可调。测试用模拟属性，避免向真实设备试写音量。
+2. **转发服务选择物理设备。** 先在完整设备列表里确认身份唯一，再检查音量能力与格式。当前屏幕仍可用时，插入另一台屏幕不会替换它。首选屏不可用时，只有唯一符合条件的自动候选屏幕可以接替。显示器音量、静音、声道平衡、音量上限、启动方式、缓冲和接入策略保存在本机共享预设中。
+3. **前台用户切换系统输出。** 自动接管须先领取一次性授权，再按策略检查当前输出。「自动启用」仅接受已确认的内置扬声器或目标显示器的直连音频，旧预设关闭耳机保护也不能覆盖这条规则。独立设置的提示音输出保持原样。手动和自动切换共用当前用户的撤销记录，显示器切换或驱动重新连接后，旧记录随 `routeEpoch` 变化而失效。
 
 后台服务、命令行工具和设置应用可能看到不同的 Core Audio 设备编号。用当前会话的设备指纹在各进程内分别解析目标，参考 [ClientTarget.h](Sources/Shared/ClientTarget.h) 和 [TargetTests.cpp](Tests/TargetTests.cpp)。设备重名、编号复用、显示器断开和用户中途改选都应有离线测试覆盖。修改共享内存布局时，同步核对两端协议版本和升级行为。
 

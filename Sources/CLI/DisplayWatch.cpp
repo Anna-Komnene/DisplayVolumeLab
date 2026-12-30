@@ -4,6 +4,7 @@
 // current physical ID exactly once. This also covers launch at user login.
 #include "ClientTarget.h"
 #include "Routing.h"
+#include "NativeVolume.h"
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -80,7 +81,7 @@ Pair online() {
     if (!v)
         return {};
     const auto status = "," + mi::stringProperty(v, 'stat') + ",";
-    if (status.find(",version=0.6.2,") == std::string::npos ||
+    if (status.find(",version=0.7.0,") == std::string::npos ||
         status.find(",published=yes,") == std::string::npos ||
         status.find(",available=yes,") == std::string::npos)
         return {};
@@ -98,7 +99,8 @@ Pair online() {
     if (!parse(",targetID=", target) || !parse(",routeEpoch=", epoch))
         return {};
     auto binding = setup::currentTarget(target);
-    if (!binding.local || binding.local == v || !compatible(binding.local) || !compatible(v))
+    if (!binding.local || binding.local == v || !compatible(binding.local) || !compatible(v) ||
+        mi::volumeSupport(binding.local) != mi::VolumeSupport::fixed)
         return {};
     return {v, binding.local, binding.remote, epoch};
 }

@@ -3,6 +3,9 @@
 #include "Channel.h"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreAudio/HostTime.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -13,6 +16,9 @@ constexpr UInt32 kRingCapacityFrames = link04::capacity, kMaxQueuedFrames = link
                  kMaxDeviceBlock = 2048, kBytesPerFrame = 8;
 inline std::atomic<UInt64> gDrainDeadline{1}, gRelayEpoch{0};
 inline std::atomic<bool> gWarmStart{false};
+// On some HDMI sinks the first callbacks arrive in a burst, well before
+// AudioDeviceStart returns. The control queue owns the end of this interval.
+inline std::atomic<UInt64> gStartupUntil{0};
 inline UInt32 PrebufferFramesFor(UInt32 n) { return n; }
 inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance(target); }
 #define DVL_RECEIVER
@@ -53,6 +59,7 @@ inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance
 #undef gCompressed
 #undef gStretched
 inline void reset() {
+    gStartupUntil.store(0, std::memory_order_relaxed);
     ++gRelayEpoch;
     gWarmStart = false;
     if (shared) {
@@ -66,6 +73,23 @@ inline void reset() {
     }
 }
 inline std::atomic<UInt64> lastCallback{0};
+// Both stereo layouts need an exact peak, including the final partial vector.
+// FMAXNM ignores a NaN lane as std::max(previous, sample) would.
+inline float peakMagnitude(const float *p, unsigned length) {
+    unsigned i = 0;
+    float peak = 0;
+#if defined(__aarch64__)
+    float32x4_t a = vdupq_n_f32(0), b = a;
+    for (; i + 7 < length; i += 8) {
+        a = vmaxnmq_f32(a, vabsq_f32(vld1q_f32(p + i)));
+        b = vmaxnmq_f32(b, vabsq_f32(vld1q_f32(p + i + 4)));
+    }
+    peak = vmaxnmvq_f32(vmaxnmq_f32(a, b));
+#endif
+    for (; i < length; ++i)
+        peak = std::max(peak, std::abs(p[i]));
+    return peak;
+}
 inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *, const AudioTimeStamp *,
                        AudioBufferList *out, const AudioTimeStamp *future, void *) {
     auto now = AudioGetCurrentHostTime();
@@ -137,17 +161,7 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
             continue;
         const float *p = static_cast<const float *>(buffer.mData);
         const unsigned length = std::min<unsigned>(buffer.mDataByteSize / sizeof(float), n * 2);
-        unsigned i = 0;
-        float a = 0, c = 0, d = 0;
-        for (; i + 3 < length; i += 4) {
-            peak = std::max(peak, std::abs(p[i]));
-            a = std::max(a, std::abs(p[i + 1]));
-            c = std::max(c, std::abs(p[i + 2]));
-            d = std::max(d, std::abs(p[i + 3]));
-        }
-        peak = std::max(std::max(peak, a), std::max(c, d));
-        for (; i < length; ++i)
-            peak = std::max(peak, std::abs(p[i]));
+        peak = std::max(peak, peakMagnitude(p, length));
     }
     s->peakOut = peak;
     if (!s->running.load() && !s->queued()) {

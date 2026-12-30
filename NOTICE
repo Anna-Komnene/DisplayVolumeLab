@@ -67,6 +67,10 @@ Sources/Relay/Timing.h is an original contribution under LicenseRef-MITNC-1.1.
 Version 0.6.2 adds per-display adaptive standby and optional prewarming,
 a silent standby fast path, and temporary reserve on mixer restarts.
 
+Version 0.7.0 checks native volume support before publishing or changing
+routes, simplifies setup, protects other outputs and improves timing and
+restart handling. NativeVolume.h and the settings bridge are original work.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

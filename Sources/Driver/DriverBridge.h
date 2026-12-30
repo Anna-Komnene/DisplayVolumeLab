@@ -211,6 +211,8 @@ inline void clients(UInt32 count) {
 inline void running(bool value) {
     if (!ch)
         return;
+    if (value && !ch->running.load(std::memory_order_acquire))
+        ch->beginSession();
     ch->running.store(value ? 1u : 0u, std::memory_order_release);
     dispatch_async(queue, ^{
       send(false);
@@ -231,6 +233,6 @@ inline void push(const float *data, UInt32 frames) {
 inline CFStringRef copyStatus() {
     if (ch)
         return ch->status(available());
-    return CFStringCreateCopy(nullptr, CFSTR("version=0.6.2,available=no,published=no,error=noMemory"));
+    return CFStringCreateCopy(nullptr, CFSTR("version=0.7.0,available=no,published=no,error=noMemory"));
 }
 } // namespace bridge

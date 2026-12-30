@@ -2,9 +2,9 @@
 import Foundation
 
 struct DisplayPreset: Equatable, Sendable {
-    var mode = 0
+    var mode = 128
     var policy = 1
-    var protect = true
+    let protect = true
     var cap = 100
     var ultra = false
 
@@ -34,24 +34,32 @@ struct Snapshot: Codable, Sendable {
         var volume = 0.0
         var muted = false
         var ultra: Bool? // Older displayctl snapshots lack the field.
+        var nativeVolume: Bool?
+        var volumeSupport: String?
 
         var preset: DisplayPreset {
-            DisplayPreset(mode: mode, policy: policy, protect: protect, cap: cap, ultra: ultra ?? false)
+            DisplayPreset(mode: remembered ? mode : 128, policy: policy,
+                          cap: cap, ultra: ultra ?? false)
+        }
+
+        // Missing capability information never counts as a fixed-volume output.
+        var fixedVolume: Bool {
+            nativeVolume == false && volumeSupport == "fixed"
         }
 
         // AudioObjectIDs belong to a process. A new displayctl invocation can
         // report a different one, or recycle an ID for a same-name display.
         func matches(_ other: Device) -> Bool {
             !key.isEmpty && key == other.key && name == other.name && transport == other.transport &&
-                compatible && other.compatible && id != 0 && other.id != 0
+                compatible && other.compatible && fixedVolume && other.fixedVolume && id != 0 && other.id != 0
         }
 
-        func label(in snapshot: Snapshot) -> String {
+        func label(in snapshot: Snapshot, unnamed: String) -> String {
             let duplicates = snapshot.devices.filter { $0.name == name && $0.transport == transport }
-            let title = name.isEmpty ? "未命名显示器" : name
+            let title = name.isEmpty ? unnamed : name
             // A short suffix distinguishes look-alikes without exposing a UID.
             let suffix = duplicates.count > 1 ? " · #\(id)" : ""
-            return title + " · " + transport + suffix
+            return title + (snapshot.devices.filter { $0.name == name }.count > 1 ? " · " + transport + suffix : "")
         }
     }
     let devices: [Device]
@@ -67,7 +75,7 @@ struct Snapshot: Codable, Sendable {
     var eligible: [Device] {
         let counts = Dictionary(grouping: devices, by: \.key)
         return devices.filter {
-            $0.compatible && $0.id != 0 && !$0.key.isEmpty && counts[$0.key]?.count == 1 &&
+            $0.compatible && $0.fixedVolume && $0.id != 0 && !$0.key.isEmpty && counts[$0.key]?.count == 1 &&
                 $0.preset.valid && (0...1).contains($0.volume)
         }
     }
@@ -125,7 +133,9 @@ struct SetupPlan: Sendable {
         }
     }
     var changesTarget: Bool { device != nil && snapshot.saved?.key != selected }
-    var changed: Bool { changesTarget || (device != nil && device?.preset != preset) }
+    var edited: Bool { device != nil && device?.preset != preset }
+    var hasEdits: Bool { !edits.isEmpty }
+    var changed: Bool { changesTarget || edited }
     var canSave: Bool { changed && !snapshot.playing && preset.valid }
     var ready: Bool { snapshot.driverReady && snapshot.saved?.key == selected && device != nil }
 
@@ -140,7 +150,7 @@ struct SetupPlan: Sendable {
             fresh.saved?.preset == snapshot.saved?.preset
     }
     func mayApply(to fresh: Snapshot) -> Bool {
-        guard let device, canSave, !fresh.playing, sameSettings(as: fresh) else { return false }
+        guard let device, changed, preset.valid, !fresh.playing, sameSettings(as: fresh) else { return false }
         return unchanged(device, in: fresh)
     }
     func saved(in fresh: Snapshot) -> Bool {

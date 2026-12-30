@@ -3,6 +3,7 @@
 // relay validates the caller and resolves the Core Audio ID independently.
 #import <Foundation/Foundation.h>
 #include "Profiles.h"
+#include "NativeVolume.h"
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +21,8 @@ bool parseNumber(const char *argument, UInt32 &value) {
     return result.ec == std::errc{} && result.ptr == end;
 }
 
-NSString *incompatibility(const mi::Candidate &display, std::span<const mi::Candidate> devices) {
+NSString *incompatibility(const mi::Candidate &display, std::span<const mi::Candidate> devices,
+                            mi::VolumeSupport support) {
     if (!display.id || !setup::validUID(display.uid))
         return @"无法读取设备标识，请重新连接显示器。";
     if (!setup::unique(devices, [&](std::string_view uid) { return uid == display.uid; }))
@@ -29,6 +31,10 @@ NSString *incompatibility(const mi::Candidate &display, std::span<const mi::Cand
     Float64 rate = 0;
     if (!mi::read(display.id, kAudioDevicePropertyDeviceIsAlive, alive) || !alive)
         return @"显示器音频未就绪，请检查连接后刷新。";
+    if (support == mi::VolumeSupport::native)
+        return @"这台显示器支持系统音量，可直接用键盘调节。";
+    if (support != mi::VolumeSupport::fixed)
+        return @"暂时无法确认显示器的音量功能，请稍后重试。";
     if (!mi::read(display.id, kAudioDevicePropertyNominalSampleRate, rate) || !std::isfinite(rate) ||
         std::abs(rate - 48000.) >= 1.)
         return @"请在「音频 MIDI 设置」中将输出采样率调至 48,000 Hz。";
@@ -110,14 +116,16 @@ xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int au
 int list(xpc_object_t response) {
     setup::Challenge salt;
     auto saved = xpc_dictionary_get_array(response, "profiles");
-    if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured"))
-        return fail(@"转发服务版本过旧，请完整安装 0.6.2 或更新版本，重启 Mac 后刷新。");
+    if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured") ||
+        !xpc_dictionary_get_bool(response, "nativeGuard"))
+        return fail(@"转发服务版本过旧，请完整安装 0.7.0 或更新版本，重启 Mac 后刷新。");
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
     const auto mode = xpc_dictionary_get_uint64(response, "mode");
     auto choices = [NSMutableArray array];
     for (const auto &device : devices) {
-        NSString *reason = incompatibility(device, devices);
+        const auto support = mi::volumeSupport(device.id);
+        NSString *reason = incompatibility(device, devices, support);
         // Never send, print or serialize the hardware UID.
         NSString *name = [[NSString alloc] initWithBytes:device.name.data()
                                                   length:device.name.size()
@@ -143,9 +151,9 @@ int list(xpc_object_t response) {
             @"key" : [NSString stringWithUTF8String:key.c_str()],
             @"remembered" : @(preset != nullptr),
             @"policy" : @(preset ? xpc_dictionary_get_uint64(preset, "policy") : 1),
-            @"protect" : @(preset ? xpc_dictionary_get_bool(preset, "protect") : true),
+            @"protect" : @YES,
             @"cap" : @(preset ? xpc_dictionary_get_uint64(preset, "cap") : 100),
-            @"mode" : @(preset ? xpc_dictionary_get_uint64(preset, "mode") : 0),
+            @"mode" : @(preset ? xpc_dictionary_get_uint64(preset, "mode") : 128),
             @"ultra" : @(ultra && xpc_bool_get_value(ultra)),
             @"volume" : @(volume),
             @"muted" : @(preset && xpc_dictionary_get_bool(preset, "muted")),
@@ -153,6 +161,9 @@ int list(xpc_object_t response) {
             @"transport" : device.transport == kAudioDeviceTransportTypeHDMI ? @"HDMI" : @"DisplayPort",
             @"name" : name ?: @"",
             @"compatible" : @(reason.length == 0),
+            @"nativeVolume" : @(support == mi::VolumeSupport::native),
+            @"volumeSupport" : support == mi::VolumeSupport::fixed ? @"fixed" :
+                               support == mi::VolumeSupport::native ? @"native" : @"unknown",
             @"reason" : reason,
             @"selected" : @(selectedID == device.id)
         }];
@@ -200,8 +211,10 @@ int main(int argc, const char **argv) {
                         @"      displayctl apply-key <key> <缓冲> <策略> <耳机保护> <上限> [超低延迟 0|1]", 64);
         mi::Candidate selected;
         if (apply || byKey) {
+            auto state = send(nullptr, 0, false, -1);
+            if (!state || xpc_get_type(state) != XPC_TYPE_DICTIONARY || !xpc_dictionary_get_bool(state, "nativeGuard"))
+                return fail(@"请完整安装 0.7.0 并重启 Mac。");
             if (byKey) {
-                auto state = send(nullptr, 0, false, -1);
                 if (!challenge(state, opts.session))
                     return fail(@"服务未就绪，请重新检测。");
                 if (argc == 8) {
@@ -220,7 +233,7 @@ int main(int argc, const char **argv) {
             }
             for (const auto &device : devices)
                 if (device.id == target) {
-                    auto reason = incompatibility(device, devices);
+                    auto reason = incompatibility(device, devices, mi::volumeSupport(device.id));
                     if (reason.length)
                         return fail(reason);
                     selected = device;

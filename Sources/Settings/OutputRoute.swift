@@ -58,7 +58,7 @@ struct RouteSession: Equatable {
             let items = fields.filter { $0.hasPrefix(prefix) }
             return items.count == 1 ? items[0].dropFirst(prefix.count) : nil
         }
-        guard value("version=") == "0.6.2", value("published=") == "yes", value("available=") == "yes",
+        guard value("version=") == "0.7.0", value("published=") == "yes", value("available=") == "yes",
               let target = value("targetID="), let relayID = UInt32(target), relayID != 0,
               let generation = value("routeEpoch="), let epoch = UInt64(generation), epoch != 0 else { return nil }
         self.relayID = relayID
@@ -105,6 +105,7 @@ struct OutputRoute: Sendable {
     let volume: Float?
     let muted: Bool
     var currentID: UInt32 = 0
+    var headphones: Bool = false
 
     static let virtualUID = "local.displayvolumelab.Audio.Device"
     private static let operation = NSLock()
@@ -121,17 +122,18 @@ struct OutputRoute: Sendable {
                     currentName: HAL.string(current, kAudioObjectPropertyName) ?? "未知输出",
                     restoreName: restore ? HAL.string(previous, kAudioObjectPropertyName) ?? "原输出" : "",
                     volume: level, muted: active && HAL.uint(current, kAudioDevicePropertyMute, output: true) == 1,
-                    currentID: current)
+                    currentID: current, headphones: !active && HAL.protectedOutput(current))
     }
 
-    static func activate(key: String, challenge: String, relayID: UInt32) throws {
+    static func activate(key: String, challenge: String, relayID: UInt32, expectedOutput: UInt32? = nil) throws {
         operation.lock()
         defer { operation.unlock() }
         let before = HAL.role(.main)
         let alerts = HAL.role(.alerts)
         guard HAL.foreground(), before != 0, alerts != 0, relayID != 0,
+              expectedOutput == nil || expectedOutput == before,
               let match = DisplayMatch(key: key, challenge: challenge),
-              let target = match.resolve(HAL.displays()),
+              let target = match.resolve(HAL.displays()), HAL.fixedDisplay(target.id),
               let previous = HAL.string(before, kAudioDevicePropertyDeviceUID),
               (1...1023).contains(previous.utf8.count), !previous.utf8.contains(0) else {
             throw RouteError("无法确认显示器或当前输出，请刷新后再试。")
@@ -155,7 +157,7 @@ struct OutputRoute: Sendable {
         func valid() -> Bool {
             HAL.resolve(previous) == before && HAL.resolve(virtualUID) == virtual &&
                 HAL.resolve(target.uid) == target.id && match.resolve(HAL.displays())?.id == target.id &&
-                HAL.uint(target.id, kAudioDevicePropertyDeviceIsAlive) == 1 &&
+                HAL.uint(target.id, kAudioDevicePropertyDeviceIsAlive) == 1 && HAL.fixedDisplay(target.id) &&
                 HAL.session(virtual) == session && HAL.foreground()
         }
         guard valid(), HAL.role(.main) == before else { throw RouteError("系统输出已变化，请重新确认。") }
@@ -164,6 +166,15 @@ struct OutputRoute: Sendable {
         try RouteChange().move(from: before, to: virtual, follow: alerts == before, valid: valid) { followed in
             try RouteHistory.store(RouteHistory(uid: previous, followed: followed, epoch: session.epoch))
         }
+    }
+
+    static func safeToRemove() -> Bool {
+        guard operation.try() else { return false }
+        defer { operation.unlock() }
+        let main = HAL.role(.main), alerts = HAL.role(.alerts)
+        guard HAL.foreground(), let id = HAL.lookup(virtualUID),
+              main != 0, alerts != 0, main != id, alerts != id else { return false }
+        return id == 0 || HAL.stopped(id)
     }
 
     static func restore() throws {
@@ -262,7 +273,29 @@ private enum HAL {
         return values.filter { (0...1).contains($0) }.max()
     }
 
-    static func resolve(_ uid: String) -> UInt32 {
+    static func fixedDisplay(_ id: UInt32) -> Bool {
+        #if DVL_VOLUME_CHECK
+        return DVLFixedDisplay(id)
+        #else
+        return false // Standalone fixtures cannot take over a real output.
+        #endif
+    }
+
+    static func protectedOutput(_ id: UInt32) -> Bool {
+        #if DVL_VOLUME_CHECK
+        return DVLProtectedOutput(id)
+        #else
+        return true
+        #endif
+    }
+
+    static func stopped(_ id: UInt32) -> Bool {
+        read(id, kAudioDevicePropertyDeviceIsRunningSomewhere, UInt32.zero) == 0
+    }
+
+    static func resolve(_ uid: String) -> UInt32 { lookup(uid) ?? 0 }
+
+    static func lookup(_ uid: String) -> UInt32? {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
                                                  mScope: global, mElement: 0)
         var id: UInt32 = 0
@@ -273,7 +306,7 @@ private enum HAL {
             return AudioObjectGetPropertyData(system, &address, UInt32(MemoryLayout.size(ofValue: pointer)),
                                               &pointer, &size, &id)
         }
-        return code == noErr && size == MemoryLayout<UInt32>.size ? id : 0
+        return code == noErr && size == MemoryLayout<UInt32>.size ? id : nil
     }
 
     static func usable(_ id: UInt32) -> Bool {

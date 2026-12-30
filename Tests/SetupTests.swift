@@ -5,13 +5,16 @@ import Foundation
 enum Test {
     static func main() throws {
         func display(_ id: UInt32, _ selected: Bool = false, _ compatible: Bool = true,
-                     _ name: String = "Example", key: String? = nil, policy: Int = 1) -> Snapshot.Device {
+                     _ name: String = "Example", key: String? = nil, policy: Int = 1,
+                     mode: Int = 0) -> Snapshot.Device {
             .init(id: id, name: name, transport: "HDMI", compatible: compatible, selected: selected, reason: "",
-                  key: key ?? "screen-\(id)", policy: policy, remembered: selected)
+                  key: key ?? "screen-\(id)", policy: policy, mode: mode, remembered: selected,
+                  nativeVolume: false, volumeSupport: "fixed")
         }
         func state(_ devices: [Snapshot.Device], saved: Bool = false, playing: Bool = false,
                    ready: Bool = true, auto: Bool = true) -> Snapshot {
-            Snapshot(devices: devices, mode: 0, status: "", configured: saved, autoSwitch: auto,
+            Snapshot(devices: devices, mode: devices.first(where: \.selected)?.mode ?? 0,
+                     status: "", configured: saved, autoSwitch: auto,
                      driverReady: ready, playing: playing)
         }
         let old = display(11, true)
@@ -20,6 +23,20 @@ enum Test {
         precondition(!SetupPlan(off).canSave)
         precondition(!SetupPlan(state([display(55, false, false)])).canSave)
         precondition(SetupPlan(state([display(0)])).selected.isEmpty)
+        let fresh = SetupPlan(state([other]))
+        precondition(fresh.preset == DisplayPreset() && fresh.preset.mode == 128 && !fresh.edited)
+        precondition(fresh.preset.arguments(for: "key") == ["apply-key", "key", "128", "1", "1", "100", "0"])
+        var native = display(79)
+        native.nativeVolume = true
+        native.volumeSupport = "native"
+        var unknown = other
+        unknown.volumeSupport = "unknown"
+        var legacy = display(23)
+        legacy.nativeVolume = nil
+        legacy.volumeSupport = nil
+        let unsupported = state([native, unknown, legacy])
+        precondition(unsupported.eligible.isEmpty && !fresh.mayApply(to: unsupported))
+        precondition(SetupPlan(state([native, other])).selected == other.key)
         let initial = state([old], ready: false)
         let decoded = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(initial))
         let first = SetupPlan(decoded)
@@ -60,17 +77,17 @@ enum Test {
         let kept = SetupPlan(multiple, keeping: pick)
         precondition(kept.preset.policy == 0 && kept.selected == other.key)
         precondition(SetupPlan(initial, keeping: pick).selected.isEmpty)
-        let done = state([display(22, true, policy: 0)], saved: true, auto: false)
+        let done = state([display(22, true, policy: 0, mode: 128)], saved: true, auto: false)
         precondition(pick.saved(in: done))
         var configured = SetupPlan(done)
         precondition(configured.ready && !configured.canSave)
-        configured.preset.mode = 128
+        configured.preset.mode = 256
         precondition(configured.canSave)
         configured.preset.mode = 1024
         precondition(!configured.canSave)
         let absent = SetupPlan(state([other], saved: true))
         precondition(absent.selected.isEmpty && !absent.canSave && !absent.ready)
-        precondition(first.preset == DisplayPreset(mode: 0, policy: 1, protect: true, cap: 100))
+        precondition(first.preset == DisplayPreset(mode: 0, policy: 1, cap: 100))
         let replacement = state([display(11, true, key: "new-screen")])
         precondition(!first.mayApply(to: replacement))
         var changedScreen = SetupPlan(replacement, keeping: first)
@@ -88,6 +105,7 @@ enum Test {
         profiled.mode = 128
         profiled.cap = 59
         profiled.protect = false
+        precondition(profiled.preset.protect)
         profiled.muted = true
         profiled.ultra = true
         profiled.volume = 0.43

@@ -126,22 +126,47 @@ struct Profiles {
         return parse(data) ? data : std::vector<unsigned char>{};
     }
 
+    struct Selection {
+        size_t index = 0;
+        AudioDeviceID monitor = 0, target = 0;
+    };
+    // Resolve identity on the *full* list first, so a native/unknown duplicate
+    // cannot make an ambiguous UID look unique. A saved but ineligible screen
+    // may still need a control-list listener, never a stream or a route grant.
+    template<class Eligible>
+    Selection selectOutput(std::span<const mi::Candidate> devices, size_t active, Eligible eligible) const {
+        if (entries.empty())
+            return {};
+        auto probe = [&](size_t index) {
+            const auto id = saved(devices, entries[index].binding);
+            return Selection{index, id, id && eligible(id) ? id : 0};
+        };
+        if (active && active < entries.size()) {
+            auto live = probe(active);
+            if (live.target)
+                return live;
+        }
+        auto primary = probe(0);
+        if (primary.target)
+            return primary;
+        Selection fallback;
+        for (size_t i = 1; i < entries.size(); ++i) {
+            if (i == active || entries[i].policy == manual)
+                continue;
+            auto option = probe(i);
+            if (!option.target)
+                continue;
+            if (fallback.target)
+                return primary;
+            fallback = option;
+        }
+        return fallback.target ? fallback : primary;
+    }
+
     // Never displace a live display for a newly plugged one. If the preferred
     // screen is absent, only an unambiguous automatic profile is eligible.
     size_t choose(std::span<const mi::Candidate> devices, size_t active) const {
-        if (active < entries.size() && saved(devices, entries[active].binding))
-            return active;
-        if (entries.empty() || saved(devices, entries.front().binding))
-            return 0;
-        size_t candidate = 0;
-        for (size_t i = 1; i < entries.size(); ++i) {
-            if (entries[i].policy == manual || !saved(devices, entries[i].binding))
-                continue;
-            if (candidate)
-                return 0;
-            candidate = i;
-        }
-        return candidate;
+        return selectOutput(devices, active, [](AudioDeviceID) { return true; }).index;
     }
 };
 template <size_t N> inline std::string hex(const std::array<unsigned char, N> &bytes) {

@@ -17,7 +17,7 @@ namespace link04 {
 constexpr char service[] = "local.displayvolumelab.Relay";
 // Leave space for a cold HDMI start after a system audio restart. The
 // emergency cap is independent of the receiver's normal one-block threshold.
-constexpr UInt32 version = 0x444c0620, capacity = 65536, limit = 49152, mask = capacity - 1;
+constexpr UInt32 version = 0x444c0700, capacity = 65536, limit = 49152, mask = capacity - 1;
 static_assert(std::has_single_bit(capacity) && capacity - limit >= 2 * 2048);
 static_assert(std::atomic<UInt64>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
 struct GainSnapshot {
@@ -29,6 +29,9 @@ struct GainSnapshot {
 struct alignas(128) Channel {
     UInt32 magic = version;
     std::atomic<UInt32> running{0};
+    // Published before the stopped-to-running edge. A quick restart can
+    // otherwise be invisible between consecutive physical callbacks.
+    std::atomic<UInt64> sessionStart{0};
     std::atomic<float> left{.25f}, right{.25f};
     std::atomic<bool> mute{false};
     std::atomic<float> leftRatio{1.f}, rightRatio{1.f};
@@ -44,11 +47,16 @@ struct alignas(128) Channel {
     // Last cold start, in microseconds. No audio data or device identity.
     std::atomic<UInt64> startTime{0};
     std::atomic<UInt32> setupUS{0}, createUS{0}, startUS{0}, callbackUS{0}, initialFrames{0};
+    std::atomic<UInt32> lastDryWidth{0}, lastDryQuantum{0}, lastDryMissing{0};
+    std::atomic<UInt64> lastDryAgeUS{0};
     // Keep timestamps per group of 16 frames. Core Audio's normal block
     // sizes are multiples of 16. For irregular sizes record the first stamp.
     static constexpr UInt32 group = 16;
     alignas(128) std::array<std::atomic<UInt64>, capacity> ring{};
     alignas(128) std::array<std::atomic<UInt64>, capacity / group> stamp{};
+    void beginSession() {
+        sessionStart.store(write.load(std::memory_order_acquire), std::memory_order_release);
+    }
     // The driver serializes writers under its existing control lock. The relay
     // takes a coherent snapshot for persistence without locking across processes.
     // Rendering still reads the three gain controls directly, without retries.
@@ -125,10 +133,11 @@ struct alignas(128) Channel {
             s, sizeof(s),
             "running=%u,target=%s,available=%s,published=%s,priming=%s,queuedFrames=%u,queuedMS=%.3f,"
             "bufferFrames=%u,targetBufferFrames=%u,targetIOFrames=%u,targetIOMS=%.3f,dropped=%llu,underruns=%"
-            "llu,sampleRate=48000,targetStartError=%d,version=0.6.2,writeBlock=%u,written=%llu,read=%llu,"
+            "llu,sampleRate=48000,targetStartError=%d,version=0.7.0,writeBlock=%u,written=%llu,read=%llu,"
             "trimmed=%llu,compressed=%llu,stretched=%llu,guard=%u,phaseFrames=%d,peak=%llu,late=%u,targetID=%"
             "u,waitUS=%d,leadUS=%d,mode=%u,applied=%u,changes=%u,outPeak=%.9g,safety=%u,clients=%u,hooks=%u,"
-            "paced=%u,routeEpoch=%llu,setupUS=%u,createUS=%u,startUS=%u,callbackUS=%u,initialFrames=%u",
+            "paced=%u,routeEpoch=%llu,setupUS=%u,createUS=%u,startUS=%u,callbackUS=%u,initialFrames=%u,"
+            "lastDryWidth=%u,lastDryQuantum=%u,lastDryMissing=%u,lastDryAgeUS=%llu",
             running.load(), active.load() ? "yes" : "no", ok ? "yes" : "no", ok ? "yes" : "no",
             prime.load() ? "yes" : "no", q, q / 48., width.load(), physical.load(), actual.load(),
             actual.load() / 48., dropped.load(), dry.load(), error.load(), width.load(), write.load(),
@@ -136,7 +145,8 @@ struct alignas(128) Channel {
             peak.load(), late.load(), id.load(), wait.load(), lead.load(), requested.load(), applied.load(),
             changes.load(), double(peakOut.load()), safety.load(), clients.load(), hooks.load(),
             paced.load(), routeEpoch.load(), setupUS.load(), createUS.load(), startUS.load(),
-            callbackUS.load(), initialFrames.load());
+            callbackUS.load(), initialFrames.load(), lastDryWidth.load(), lastDryQuantum.load(),
+            lastDryMissing.load(), lastDryAgeUS.load());
         return CFStringCreateWithCString(nullptr, s, kCFStringEncodingUTF8);
     }
 };

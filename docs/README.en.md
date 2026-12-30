@@ -13,59 +13,60 @@
 
 <p align="center"><a href="../README.md">简体中文</a> · <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg"><b>Download 0.6.2</b></a> · <a href="#get-started">Get started</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
 
-When the volume slider turns gray after you plug in a monitor, select **Display Volume Lab** as your Mac’s sound output. The virtual device gives you volume, mute, keyboard wheel and Control Center controls. The monitor’s remote still sets the hardware volume. Other sources connected to the monitor keep their own audio levels.
+If the volume slider turns gray when you connect a monitor, **Display Volume Lab** adds an adjustable output in System Settings → Sound. Use the volume keys, mute key, keyboard wheel or Control Center to adjust audio from your Mac. The remote still controls the monitor’s hardware volume.
 
-**Version 0.6.2 resumes playback faster after a short pause.** Smart standby keeps the display output ready for up to 15 seconds, then releases it to save power. Each display remembers its startup mode, volume, mute state and software volume limit.
-
-> [!TIP]
-> **[Download the installer for Apple silicon](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg)** · [Release notes and SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2)<br>
-> No Xcode or developer account required. The installer supports English and Simplified Chinese. The settings app uses Simplified Chinese.
+> [!NOTE]
+> **The public installer is [version 0.6.2](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg).** No Xcode or developer account required. [Release notes and SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2)<br>
+> **0.7.0 is an unreleased local build.** The new interface and screenshots below describe this build. Installing it from source requires Xcode and a local development signing identity.
 
 ## Compatibility
 
-- Apple Silicon and macOS 15 or later.
-- One active HDMI or DisplayPort output at a time, reported by Core Audio as a single stream of 48 kHz stereo Float32 audio. Check Audio MIDI Setup before installing. USB-C adapters depend on how macOS identifies the output.
-- Version 0.6.2 was tested with one Mi Monitor over HDMI. DisplayPort and other models need more hardware testing. Multichannel and encoded passthrough audio are unsupported.
+- Apple silicon and macOS 15 or later.
+- An HDMI or DisplayPort output with a single 48 kHz stereo Float32 stream and a buffer of up to 2,048 frames. Check Audio MIDI Setup. USB-C adapters depend on the transport macOS reports.
+- In 0.7.0, only confirmed fixed-volume displays qualify. If macOS already supports volume control, choose the display directly in Sound Settings. If detection fails, check the connection and try again.
+- Version 0.6.2 was tested with one Mi Monitor over HDMI. DisplayPort and other models need more hardware testing. Multichannel audio and encoded passthrough are unsupported.
 
 ## Get started
 
-1. [Download the .pkg file](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg). Save your work, pause playback and quit any previous copy of Display Volume Lab.
-2. Double-click the installer, authorize it as an administrator and restart your Mac after it finishes. The audio driver and services apply to all users.
-3. Open **显示器音量** (Display Volume Lab) in Applications. Choose your display under **目标显示器**. Leave the default buffer selected. Pause playback and lower the monitor volume with its remote.
-4. Click **启用显示器音量** to switch now, or **仅保存** to save the preset and stay on your current output. After switching, click **检查音量键** and press volume down or mute within 15 seconds. The check is silent. Confirm playback in your usual player, then quit the settings app.
+**Public release 0.6.2** · Stop playback and quit the previous app. Double-click the downloaded `.pkg`, authorize the system-wide installation and restart your Mac. Open **显示器音量** (Display Volume Lab) in Applications. Lower the monitor volume with its remote before switching. In the Chinese settings window, choose your display and click **启用显示器音量** to switch now or **仅保存** to save without switching.
 
-<p align="center"><img src="assets/first-run.png" width="510" alt="First-run window with a simulated HDMI display and headphone protection enabled"></p>
+### One-click setup in the local 0.7.0 build
 
-## Choose a startup mode
+1. After installing all components and restarting your Mac, open Display Volume Lab. On first launch, the app selects a single eligible display for you. If several qualify, click the display name to choose one.
+2. Pause playback and turn down the monitor with its remote. Click **Enable Volume Keys**. This saves your settings and switches the Mac’s output to Display Volume Lab. When using headphones, the button says **Switch to** followed by the display name. Leave the output unchanged to keep listening on headphones.
+3. Open the gear in the top right and click **Check Volume Keys**. Press Volume Down or Mute within about 15 seconds. The check only reads volume and mute changes. Unmute and play something in your usual app to confirm sound. You can then quit the settings app.
 
-Open **高级设置 → 启动方式** (Advanced → Startup mode). Stop playback and press **⌘S** to save. You can change the mode without changing the buffer size.
+<p align="center">
+  <img src="assets/first-run.png" width="350" alt="First launch with one eligible display">
+  <img src="assets/volume-check.png" width="350" alt="Volume keys enabled, with a button to switch back to Mac speakers">
+  <br><sub>Before and after enabling volume keys in the local 0.7.0 build. Simulated devices.</sub>
+</p>
 
-| Mode | After playback stops |
+## On reconnect
+
+Click the gear (⌘,) and choose **On connect** for each display.
+
+| Option | When the display reconnects |
 | --- | --- |
-| **智能保活** · Smart standby (default) | Keeps the output ready for about 0.8 to 15 seconds, depending on recent playback. |
-| **超低延迟** · Ultra-low latency | Keeps the output ready while the virtual device is the default output. Useful for intermittent sounds, at the cost of higher idle power use. |
+| **Automatic** (default) | Switch from the Mac’s built-in speakers or the same display’s direct output. |
+| **From Mac speakers only** | Switch only if the built-in speakers are selected. |
+| **Manual** | Leave the current output in place until you choose to switch. |
 
-On one Mi Monitor, a three-second pause was followed by the first software transfer after 21 ms, down from 138 ms with 0.6.1. A fully stopped HDMI device can still take over 200 ms to wake. These timings exclude the speakers. [Preview the controls](assets/startup.png) · [Measurements and limits](PERFORMANCE.md)
+Automatic switching always protects headphones, Bluetooth and USB devices, other displays and unidentified outputs. A manual **Switch to** action can still send sound to the display. If your previous output is available and the restore record is valid, click **Switch back to** followed by the device name. Otherwise use **Open Sound Settings**.
 
-Before downgrading to 0.6.0 or 0.6.1, switch every display back to smart standby and save, or restore a matching settings backup.
+## Per-display settings
 
-## Set up each display
+- **Volume limit** applies to audio sent through the virtual output. Choose 1% to 100%. The monitor’s direct output and other connected sources bypass this limit.
+- **Ultra-low latency** keeps audio ready while the virtual device is the default output, at the cost of higher idle power use. Leave it off for smart standby. Smart standby keeps the output ready for about 0.8 to 15 seconds after playback stops. [Preview settings](assets/startup.png)
+- **Saving and switching** work separately. Edits to the current display save automatically. If playback is in progress, stop it and wait for confirmation before quitting. Settings for a new display save when you enable it. Only one display receives audio at a time. Switching displays while the virtual output is active requires confirmation. **⌘S** saves without switching when available. **⌘R** checks devices again.
 
-Choose a connected display and set **音量上限** to a software limit from 1% to 100%. The limit applies only to audio sent through Display Volume Lab. Each display also has its own buffer, volume, mute state and reconnect policy. These presets are shared across users of this Mac.
+In earlier testing with a Mi Monitor, the first software transfer after a three-second pause took 21 ms in 0.6.2, down from 138 ms in 0.6.1. These measurements exclude speaker latency. [Measurements and limits](PERFORMANCE.md)
 
-| 接管策略 · Reconnect policy | When the display reconnects |
-| --- | --- |
-| 手动 · Manual | Keep the current output until you switch it yourself. |
-| 接入即切 · Automatic (default) | Try to switch to the display. With **耳机保护** on, keep headphones, Bluetooth, USB and other external outputs. |
-| 仅内置扬声器 · Built-in speakers only | Switch only when the Mac’s built-in speakers are the current output. |
+## Updates and removal in 0.7.0
 
-Headphone protection applies to automatic switching. Explicitly choosing **启用显示器音量** or **保存并切换输出** can still send audio to the display.
+From the application menu, choose **Check for Updates…**. The app contacts GitHub only when you request a check. If a newer public release is available, choose **View Releases** to open the release page. Downloading and installing are manual.
 
-- **Save without switching.** Press **⌘S**. If the virtual output is active and you pick another display, saving would redirect audio. The shortcut is disabled until you return to the current display. To proceed with the change, click **更换显示器…** and confirm **保存并更换**.
-- **Switch back.** Click **恢复原输出** when the previous device is available and a valid restore record exists. You can also choose a different output in System Settings → Sound. For a lasting change, first select **手动** and save.
-- **If sound cuts out**, expand **高级设置** and try the default buffer or 256 frames. The 128-frame setting attempts to fall back to 256 after an underrun. Changing the buffer can affect other clients of the same device.
-
-[Volume check preview](assets/volume-check.png) · [Installation paths and removal instructions in Chinese](SETUP.md#卸载)
+To uninstall, stop playback and move both sound output and alerts to another device. Choose **Uninstall Display Volume Lab…** in the application menu, confirm **Uninstall** and authorize with macOS. This removes the app, driver and services for all users. Local presets stay in place and the removed components are backed up under `/Library/Application Support/DisplayVolumeLab/Uninstalled.*`. Save your work and restart your Mac to finish. [Installation paths and removal for 0.6.2 in Chinese](SETUP.md#卸载)
 
 ## Development
 
@@ -75,7 +76,7 @@ cd DisplayVolumeLab
 ./build.sh
 ```
 
-The build and offline tests require no developer identity, driver installation or connected display. The [HAL plug-in](../Sources/Driver/) writes stereo samples to a shared ring. The [relay](../Sources/Relay/) applies gain and feeds the hardware output. The [settings app](../Sources/Settings/) can quit without interrupting audio.
+Run `./build.sh` in your chosen source checkout with the full Xcode installed. The build and offline tests require no developer identity, driver installation or connected display. For a local 0.7.0 install, use the 0.7.0 source tree and run `./Setup.command --check`, then `./Setup.command`. The [HAL plug-in](../Sources/Driver/) writes stereo samples to a shared ring. The [relay](../Sources/Relay/) applies gain and feeds the hardware output. The [settings app](../Sources/Settings/) can quit without interrupting audio.
 
 In historical testing on one Mac, median Control Center adjustment time fell from 77.5 ms in 0.5.0 to 17.5 ms in 0.5.2 across two sessions of 78 and 140 wheel actions. These timings exclude display refresh and speaker latency. [Test details](PERFORMANCE.md) · [Code map](../CONTRIBUTING.md) · [Report a problem](https://github.com/Anna-Komnene/DisplayVolumeLab/issues)
 

@@ -21,10 +21,11 @@ std::atomic<UInt32> gDeadlineMiss{0};
 // advancing the epoch; a control thread must not touch the realtime state.
 struct SinkState {
     UInt64 epoch = ~UInt64(0);
+    UInt64 sessionStart = 0;
     float gain[2] = {};
     bool validGain = false;
     UInt32 countDown = 0, probeIn = 0;
-    UInt32 resumeFrames = 0;
+    UInt32 resumeFrames = 0, coldFrames = 0;
     unsigned fraction = 0;
     UInt64 nextFrame = 0;
     UInt32 early = 0;
@@ -33,6 +34,7 @@ struct SinkState {
     UInt32 lastWidth=0, lastQuantum=0;
     int previousPhase = -1;
     int jitter = 0;
+    UInt32 jitterTicks = 0;
     int spareTicks = 0;
 };
 SinkState gSink;
@@ -82,20 +84,43 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     if (!output || !frames)
         return 0;
     const UInt64 epoch = gRelayEpoch.load(std::memory_order_acquire);
+    const bool running = gRunningClients.load(std::memory_order_acquire) > 0;
+#ifdef DVL_RECEIVER
+    const auto sessionStart = shared->sessionStart.load(std::memory_order_acquire);
+#endif
     if (gSink.epoch != epoch) {
         gSink = SinkState{};
         gSink.epoch = epoch;
+#ifdef DVL_RECEIVER
+        gSink.sessionStart = sessionStart;
+#endif
     }
     UInt64 pos = gReadPosition.load(std::memory_order_acquire);
     const UInt64 end = gWritePosition.load(std::memory_order_acquire);
     UInt32 available = UInt32(std::min<UInt64>(end > pos ? end - pos : 0, kMaxQueuedFrames));
-    const bool draining = gDrainDeadline.load(std::memory_order_acquire) != 0 && !gRunningClients.load();
+    bool draining = !running && gDrainDeadline.load(std::memory_order_acquire) != 0;
     const UInt32 writeBlock = gWriteBlock.load(std::memory_order_relaxed);
     const UInt64 last = gLastWriteTicks.load(std::memory_order_relaxed), now = AudioGetCurrentHostTime();
-    const bool realtime = (gRunningClients.load(std::memory_order_relaxed) > 0 && writeBlock > 0);
+    const bool realtime = running && writeBlock > 0;
     const bool normal = realtime && frames >= 64 && frames <= kMaxDeviceBlock && writeBlock >= 64 &&
                         writeBlock <= kMaxDeviceBlock;
-    bool priming = gRelayPriming.load(std::memory_order_acquire);
+#ifdef DVL_RECEIVER
+    // StopIO and StartIO may happen between two HDMI callbacks. Honor the
+    // exact last write of the old session, including a partial final block.
+    // If the old and new audio already overlap in the queue, keep playing.
+    if (running && sessionStart != gSink.sessionStart) {
+        if (pos < sessionStart && end == sessionStart) {
+            draining = true;
+        } else {
+            gSink.sessionStart = sessionStart;
+            if (pos == sessionStart) {
+                gWarmStart.store(true, std::memory_order_relaxed);
+                gRelayPriming.store(true, std::memory_order_release);
+            }
+        }
+    }
+#endif
+    const bool priming = gRelayPriming.load(std::memory_order_acquire);
     const bool protectedMode = gProtect.load(std::memory_order_relaxed);
     // A live HDMI callback can outpace the virtual mixer while its clock
     // restarts. A fresh physical start has already accumulated input.
@@ -105,7 +130,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     constexpr bool resuming = false;
 #endif
     if (priming)
-        gSink.resumeFrames = 0;
+        gSink.resumeFrames = gSink.coldFrames = 0;
     // A restarted mixer or reconfigured endpoint has a new phase.
     // Forget the previous schedule, while retaining the last gain for ramps.
     if ((priming && !gSink.first) || gSink.nextFrame != pos ||
@@ -115,12 +140,22 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         gSink.early = gSink.late = gSink.countDown = gSink.probeIn = 0;
         gSink.fraction = 0;
         gSink.jitter=gSink.spareTicks=0;
+        gSink.jitterTicks = 0;
         gSink.previousPhase=-1;
         gSink.first=true;
     }
     UInt32 threshold = PrebufferFramesFor(frames);
     if (normal)
         threshold = std::max(frames, writeBlock) + (protectedMode ? writeBlock : 0);
+#ifdef DVL_RECEIVER
+    // After a *real* underrun, the control queue may switch HDMI to 256
+    // before the producer leaves 128. Restore a complete next output block.
+    // A normal start or resume never waits for this recovery reserve.
+    const bool recovering128 = protectedMode && frames == 128 && writeBlock == 128 &&
+                               shared->applied.load(std::memory_order_relaxed) == 128;
+    if (recovering128)
+        threshold = 128 + 256;
+#endif
     if (!available && draining) {
         std::memset(output, 0, frames * kBytesPerFrame);
         return 0;
@@ -151,9 +186,14 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         // overlap correction. A wrap in callback ordering is not clock drift.
         const int width = int(writeBlock);
         const int quantum = int(frames);
-        int delta = gSink.previousPhase < 0 ? 0 : std::abs(lead - gSink.previousPhase);
-        gSink.jitter = std::max(std::min(delta, width), gSink.jitter - (gSink.jitter + 255) / 256);
-        int margin = std::clamp(std::max(std::min(64, width / 4), gSink.jitter + 16), 1, width - 1);
+        const int delta = gSink.previousPhase < 0 ? 0 : std::abs(lead - gSink.previousPhase);
+        // A brief run of punctual callbacks need not mean jitter has gone.
+        // Decay the last 64 frames of the envelope at one frame per four
+        // callbacks, so a whole-period edit cannot spend the reserve too soon.
+        const int decay = gSink.jitter > 64 || (++gSink.jitterTicks % 4 == 0);
+        gSink.jitter = std::max(std::min(delta, width), gSink.jitter - decay);
+        const int headroom = width >= 128 ? 24 : 16;
+        int margin = std::clamp(std::max(std::min(64, width / 4), gSink.jitter + headroom), 1, width - 1);
         // Keep as many samples as will be needed before the next write.
         // If the writer is larger, one write serves multiple HDMI callbacks.
         if (priming && !protectedMode && width == quantum)
@@ -180,6 +220,26 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         }
         if (resuming && quantum == 128)
             gSink.resumeFrames = 2048;
+        // During a cold HDMI start the virtual mixer can still be changing
+        // its block size. Spend existing surplus more slowly, without ever
+        // waiting for extra input or changing the underrun threshold.
+        if (priming && !resuming && !protectedMode && (quantum == 128 || quantum == 256) &&
+            available >= std::max(writeBlock, frames) + 256)
+            gSink.coldFrames = 24000; // 500 ms at 48 kHz
+        if (gSink.coldFrames) {
+            int floor = 256 + (width > quantum ? reserved : 0);
+#ifdef DVL_RECEIVER
+            // Consume existing padding at normal speed during a burst of
+            // callbacks from a starting sink. Never wait to accumulate it.
+            if (now < gStartupUntil.load(std::memory_order_acquire))
+                floor = std::max(floor, 1536);
+#endif
+            excess = std::min(excess, int(available - frames) - floor);
+        }
+#ifdef DVL_RECEIVER
+        if (recovering128)
+            excess = std::min(excess, int(available - frames) - 256);
+#endif
         const int minEdit = std::min(16, width / 8);
         // In addition to chasing a deep backlog, reclaim a stable partial
         // block only after a full observation window. Never do so near a wrap.
@@ -267,6 +327,8 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     }
     if (gSink.resumeFrames)
         gSink.resumeFrames -= std::min(count, gSink.resumeFrames);
+    if (gSink.coldFrames)
+        gSink.coldFrames -= std::min(count, gSink.coldFrames);
     // If the surplus disappears mid-step (stop, jitter, or a drain), return
     // gently to the unshifted clock before reaching the available tail.
     const bool glide = step || (fraction && !slip && count > timing::radius);
@@ -343,7 +405,14 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         std::memset(output + count * 2, 0, (frames - count) * kBytesPerFrame);
         gRelayPriming.store(true, std::memory_order_release);
         if (realtime && !draining) {
-            gUnderruns.fetch_add(1, std::memory_order_relaxed);
+#ifdef DVL_RECEIVER
+            shared->lastDryWidth.store(writeBlock, std::memory_order_relaxed);
+            shared->lastDryQuantum.store(frames, std::memory_order_relaxed);
+            shared->lastDryMissing.store(frames - count, std::memory_order_relaxed);
+            shared->lastDryAgeUS.store(last && now > last ? AudioConvertHostTimeToNanos(now - last) / 1000 : 0,
+                                      std::memory_order_relaxed);
+#endif
+            gUnderruns.fetch_add(1, std::memory_order_release);
             gProtect.store(true, std::memory_order_release);
         }
     }

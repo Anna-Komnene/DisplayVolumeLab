@@ -54,12 +54,13 @@ int main() {
     for (auto transport : {kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
                            kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeAirPlay}) {
         auto category = classify(transport, speaker, 0, false);
-        assert(!guarded.allows(category) && all.allows(category) && !speakers.allows(category));
+        assert(!guarded.allows(category) && !all.allows(category) && !speakers.allows(category));
     }
     for (auto transport : {kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort}) {
         auto direct = classify(transport, 0, 0, true);
         assert(!manual.allows(direct) && guarded.allows(direct) && !speakers.allows(direct));
         assert(!guarded.allows(classify(transport, 0, 0, false)));
+        assert(!all.allows(classify(transport, 0, 0, false)));
     }
     assert(!all.allows(Output::unknown) && !invalid.allows(Output::speaker));
     assert(speakers.allows(Output::speaker) && !guarded.allows(Output::accessory));
