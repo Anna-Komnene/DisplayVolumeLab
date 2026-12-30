@@ -11,23 +11,24 @@
   <a href="../LICENSE"><img alt="Source available under MITNC-1.1" src="https://img.shields.io/badge/License-MITNC--1.1-087D79"></a>
 </p>
 
-<p align="center"><a href="../README.md">简体中文</a> · <a href="#get-started">Get started</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
+<p align="center"><a href="../README.md">简体中文</a> · <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.5.3/DisplayVolumeLab-0.5.3-arm64.pkg"><b>Download 0.5.3</b></a> · <a href="#get-started">Get started</a> · <a href="#development">Development</a> · <a href="#license">License</a></p>
 
 When the volume slider turns gray after you plug in a monitor, select **Display Volume Lab** as your Mac’s sound output. The virtual device gives you volume, mute, keyboard wheel and Control Center controls. The monitor’s remote still sets the hardware volume limit. Other sources connected to the monitor keep their own audio levels.
 
-> [!IMPORTANT]
-> **Source preview.** Local installation requires full Xcode and an Apple Development signing identity. [Releases](https://github.com/Anna-Komnene/DisplayVolumeLab/releases) contain source archives only. The driver and relay are installed for all users of the Mac. The settings app uses Simplified Chinese.
+> [!TIP]
+> **[Download the notarized installer for Apple silicon](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.5.3/DisplayVolumeLab-0.5.3-arm64.pkg)** · [Release notes and SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.5.3)<br>
+> No Xcode or developer account required. The installer supports English and Simplified Chinese. The settings app uses Simplified Chinese.
 
 ## Compatibility
 
 - Apple Silicon and macOS 15 or later.
-- One HDMI or DisplayPort output, reported by Core Audio as a single stream of 48 kHz stereo Float32 audio. Check Audio MIDI Setup before building. USB-C adapters depend on how macOS identifies the output.
+- One HDMI or DisplayPort output, reported by Core Audio as a single stream of 48 kHz stereo Float32 audio. Check Audio MIDI Setup before installing. USB-C adapters depend on how macOS identifies the output.
 - Physical testing to date covers one Mi Monitor over HDMI. DisplayPort and other models need more hardware testing. Multichannel and encoded passthrough audio are unsupported.
 
 ## Get started
 
-1. [Download the main branch](https://github.com/Anna-Komnene/DisplayVolumeLab/archive/refs/heads/main.zip) and unzip it. Open Terminal in the extracted folder.
-2. Run `./Setup.command --check`. If the check succeeds, run `./Setup.command` to test, build and sign locally, then review the macOS installer. Save your work and restart the Mac after installation.
+1. [Download the .pkg file](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.5.3/DisplayVolumeLab-0.5.3-arm64.pkg). Save your work, pause playback and quit any previous copy of Display Volume Lab.
+2. Double-click the installer, authorize it as an administrator and restart your Mac after it finishes. The audio driver and services apply to all users.
 3. Open **显示器音量** in Applications. Select a display and keep the default buffer to start. Pause playback and turn down the monitor using its remote before you switch.
 4. Use the controls below. Confirm that your usual player produces sound. You can then quit the settings app.
 

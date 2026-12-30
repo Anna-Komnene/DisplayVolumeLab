@@ -82,7 +82,7 @@ xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int au
 
 int list(xpc_object_t response) {
     if (!xpc_dictionary_get_value(response, "configured"))
-        return fail(@"转发服务版本过旧，请完整安装 0.5.2 或更新版本，重启 Mac 后刷新。");
+        return fail(@"转发服务版本过旧，请完整安装 0.5.3 或更新版本，重启 Mac 后刷新。");
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
     const auto mode = xpc_dictionary_get_uint64(response, "mode");

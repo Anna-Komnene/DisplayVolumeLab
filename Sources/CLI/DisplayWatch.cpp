@@ -57,7 +57,7 @@ Pair online() {
     const auto status = "," + mi::stringProperty(v, 'stat') + ",";
     constexpr std::string_view key = ",targetID=";
     auto pos = status.find(key);
-    if (pos == std::string::npos || status.find(",version=0.5.2,") == std::string::npos ||
+    if (pos == std::string::npos || status.find(",version=0.5.3,") == std::string::npos ||
         status.find(",published=yes,") == std::string::npos ||
         status.find(",available=yes,") == std::string::npos)
         return {};

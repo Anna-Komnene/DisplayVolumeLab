@@ -20,6 +20,8 @@ xcuserdata/
 *.zip
 *.dmg
 *.cer
+*.certSigningRequest
+*.csr
 *.p12
 *.p8
 *.key

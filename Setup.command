@@ -12,7 +12,7 @@ esac
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] ||
     die '需要 Apple 芯片的 Mac。请使用原生终端，关闭 Rosetta 后重试。'
 [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || die '需要 macOS 15 或更新版本。'
-printf '%s\n' 'Display Volume Lab · 0.5.2' '1/4  检查 Xcode 和本机开发签名'
+printf '%s\n' 'Display Volume Lab · 0.5.3' '1/4  检查 Xcode 和本机开发签名'
 xcodebuild -version >/dev/null 2>&1 &&
     xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 ||
     die '请安装并打开完整版 Xcode，完成初始设置后再试。'
@@ -45,7 +45,7 @@ echo '3/4  验证开发签名和驱动加载'
 ./Scripts/sign.sh "$out" "${DVL_IDENTITY:-Apple Development}"
 echo '4/4  制作本机安装包'
 ./Scripts/package.sh "$out"
-pkg="$out/DisplayVolumeLab-0.5.2.pkg"
+pkg="$out/DisplayVolumeLab-0.5.3.pkg"
 [ -s "$pkg" ] || die '未生成安装包。'
 echo "本机安装包 $pkg"
 if [ "${1:-}" != --package-only ]; then

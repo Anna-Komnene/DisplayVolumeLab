@@ -12,15 +12,16 @@
 </p>
 
 <p align="center">
-  <a href="#快速开始"><b>快速开始</b></a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
+  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.5.3/DisplayVolumeLab-0.5.3-arm64.pkg"><b>下载 0.5.3 安装包</b></a>　·　<a href="#快速开始">快速开始</a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
 </p>
 
 接上 HDMI 或 DisplayPort 后，Mac 的音量滑块变灰了？**Display Volume Lab** 会在「系统设置 → 声音」里增加一个可调节的输出。选中它后，音量键、静音键、键盘滚轮和控制中心都能调节发往显示器的声音。
 
 显示器遥控器仍控制硬件音量。把它调到舒适的上限后，日常用键盘调节即可。接在同一屏幕上的游戏机等其他音源不受影响。
 
-> [!IMPORTANT]
-> **当前提供源码预览版。** 本机安装需要完整版 Xcode 和 Apple Development 开发签名。[Releases](https://github.com/Anna-Komnene/DisplayVolumeLab/releases) 暂无可直接安装的公证包。安装驱动会影响这台 Mac 的所有用户。
+> [!TIP]
+> **[下载适用于 Apple 芯片的安装包 ↗](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.5.3/DisplayVolumeLab-0.5.3-arm64.pkg)**　·　[版本说明与 SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.5.3)<br>
+> 通过 Apple 公证。双击安装，无需 Xcode 或开发者账号。请先保存工作，安装后需要手动重启 Mac。
 
 ## 兼容性
 
@@ -34,8 +35,8 @@ USB-C 转接器和扩展坞要看 macOS 实际识别出的音频类型。已用�
 
 ## 快速开始
 
-1. **获取源码。** [下载当前主分支 ZIP](https://github.com/Anna-Komnene/DisplayVolumeLab/archive/refs/heads/main.zip) 并解压。打开「终端」，输入 `cd` 和一个空格，把解压后的文件夹拖进窗口，按回车。
-2. **检查并安装。** 先运行 `./Setup.command --check`。通过后运行 `./Setup.command`，按提示构建并打开系统安装器。安装完成后保存工作，重启 Mac。
+1. **下载安装包。** 打开 [0.5.3 发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.5.3)，选择 `DisplayVolumeLab-0.5.3-arm64.pkg`。升级前请暂停音频并退出「显示器音量」。
+2. **安装并重启。** 双击 `.pkg`，按 macOS 提示完成管理员验证。它会为这台 Mac 的所有用户安装驱动和服务。安装完成后手动重启。
 3. **选择显示器。** 打开「应用程序 → 显示器音量」。只有一台兼容设备时会自动预选。第一次使用建议保留系统默认缓冲。暂停播放，用遥控器调低硬件音量，再点 **启用显示器音量**。
 4. **试一下音量键。** 点 **检查音量键**，在 15 秒内按音量减小键或静音键。检查只读取系统音量，实际出声请用常用播放器确认。设置完成后可以退出应用。
 
@@ -93,7 +94,7 @@ cd DisplayVolumeLab
 ./build.sh
 ```
 
-安装完整版 Xcode 后即可编译并运行离线测试。此命令不要求开发签名，不安装驱动，也不播放声音。
+安装完整版 Xcode 后即可编译并运行离线测试。该命令无需签名，不安装驱动，也不播放声音。[从源码安装](docs/SETUP.md#从源码安装)另需开发签名。
 
 [架构与贡献指南](CONTRIBUTING.md) · [驱动](Sources/Driver/) · [转发服务](Sources/Relay/) · [设置应用](Sources/Settings/) · [测试](Tests/) · [反馈问题](https://github.com/Anna-Komnene/DisplayVolumeLab/issues)
 

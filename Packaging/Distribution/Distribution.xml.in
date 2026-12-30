@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: LicenseRef-MITNC-1.1 -->
+<installer-gui-script minSpecVersion="2">
+    <title>Display Volume Lab @VERSION@</title>
+    <welcome file="Welcome.html" mime-type="text/html"/>
+    <conclusion file="Conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="15.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <choices-outline>
+        <line choice="default">
+            <line choice="local.displayvolumelab.pkg"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="local.displayvolumelab.pkg" visible="false">
+        <pkg-ref id="local.displayvolumelab.pkg"/>
+    </choice>
+    <pkg-ref id="local.displayvolumelab.pkg" version="@VERSION@" onConclusion="none">DisplayVolumeLab-core.pkg</pkg-ref>
+</installer-gui-script>

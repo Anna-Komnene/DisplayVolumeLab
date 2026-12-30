@@ -52,6 +52,9 @@ redundant host notifications for repeated system volume requests.
 The installer checks job registration after replacing existing jobs. Route and
 diagnostic clients resolve the selected display within their own process.
 
+Version 0.5.3 adds a bilingual Installer distribution, a Developer ID signing
+workflow and package checks. Audio processing and preference formats are unchanged.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

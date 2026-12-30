@@ -84,7 +84,7 @@ struct alignas(128) Channel {
             s, sizeof(s),
             "running=%u,target=%s,available=%s,published=%s,priming=%s,queuedFrames=%u,queuedMS=%.3f,"
             "bufferFrames=%u,targetBufferFrames=%u,targetIOFrames=%u,targetIOMS=%.3f,dropped=%llu,underruns=%"
-            "llu,sampleRate=48000,targetStartError=%d,version=0.5.2,writeBlock=%u,written=%llu,read=%llu,"
+            "llu,sampleRate=48000,targetStartError=%d,version=0.5.3,writeBlock=%u,written=%llu,read=%llu,"
             "trimmed=%llu,compressed=%llu,stretched=%llu,guard=%u,phaseFrames=%d,peak=%llu,late=%u,targetID=%"
             "u,waitUS=%d,leadUS=%d,mode=%u,applied=%u,changes=%u,outPeak=%.9g,safety=%u,clients=%u,hooks=%u,"
             "paced=%u",

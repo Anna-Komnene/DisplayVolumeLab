@@ -135,7 +135,7 @@ int main() {
     auto info = get<AudioServerPlugInCustomPropertyInfo>(dev, kAudioObjectPropertyCustomPropertyInfoList);
     assert(info.mSelector == 'stat');
     auto stat = get<CFStringRef>(dev, 'stat');
-    assert(CFStringFind(stat, CFSTR("version=0.5.2"), 0).location != kCFNotFound);
+    assert(CFStringFind(stat, CFSTR("version=0.5.3"), 0).location != kCFNotFound);
     CFRelease(stat);
     for (auto k : {'tgud', 'rset', 'bfsz'}) {
         auto a = MakeAddress(k);

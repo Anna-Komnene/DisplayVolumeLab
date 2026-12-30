@@ -40,6 +40,15 @@ flowchart LR
 3. 需要排查实体设备时，按 [排障文档](docs/SETUP.md) 收集必要信息。移除设备 UID、序列号、用户名、开发者身份及个人桌面截图。
 4. 请勿提交本机配置、签名产物、密钥、证书、完整系统日志或音频样本。替换文档截图时可用 [RenderSetup.swift](Tests/RenderSetup.swift) 中的虚构设备。
 
+## 构建分发包
+
+在干净的源码副本中运行 `./build.sh`，记下第一行输出的绝对路径。以下命令的 `$build` 指这个目录。安装器只包含打包根目录中的文件，不读取已安装的驱动、显示器设置或音频样本。
+
+- **本地演练**运行 `./Scripts/distribute.sh "$build" --rehearsal`。它用临时签名检查安装器布局、驱动加载和权限。文件名带 `REHEARSAL`，仅用于测试。持续集成只进行演练。
+- **准备分发**需要同一团队的 Developer ID Application 和 Developer ID Installer 身份。运行 `./Scripts/distribute.sh "$build" --sign "$TEAM_ID"`，保存最后一行的安装包路径。工具逐一加固签名、清理归档所有者信息，并校验签名、时间戳、文件清单和许可文本。签名证书中的实名或组织名称与 Team ID 对下载者可见。
+- **提交公证**时，先用 `xcrun notarytool store-credentials` 在本机钥匙串配置凭据，再运行 `./Scripts/notarize.sh "$pkg" "$profile"`。保留输出的提交编号。若等待超时，将编号作为第三个参数再次运行即可继续查询。只有 Apple 接受、包的哈希与公证记录匹配，才会附加票据。
+- **发布前**检查最终文件的 `stapler validate` 和 Gatekeeper 结果，用干净设备验证安装、重启、声音输出与卸载。只发布已附票据的安装包和对应的 `.sha256`。请勿将钥匙串、签名请求或公证日志添加到仓库。
+
 ## 许可范围
 
 请先阅读 [MITNC-1.1](LICENSE) 和 [NOTICE](NOTICE)。项目原创贡献采用 `LicenseRef-MITNC-1.1`。混合文件中源自上游的部分保留 [Apache-2.0](licenses/Apache-2.0.txt) 授权。请保留第三方版权、许可证和已有修改说明，并注明新增第三方材料的来源。
