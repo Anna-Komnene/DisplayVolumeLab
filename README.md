@@ -12,15 +12,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.0/DisplayVolumeLab-0.6.0-arm64.pkg"><b>下载 0.6.0 安装包</b></a>　·　<a href="#快速开始">快速开始</a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
+  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg"><b>下载 0.6.2 安装包</b></a>　·　<a href="#快速开始">快速开始</a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
 </p>
 
 接上 HDMI 或 DisplayPort 后，Mac 的音量滑块变灰了？**Display Volume Lab** 会在「系统设置 → 声音」里增加一个可调节的输出。选中它后，音量键、静音键、键盘滚轮和控制中心都能调节发往显示器的声音。
 
-**0.6.0 会分别记住每台显示器的音量和静音状态。** 你可以给书桌上的屏幕设定 60% 的软件音量上限，让客厅电视保留自己的设置。戴着耳机接入显示器时，默认保留耳机输出。
+**0.6.2 让短暂停顿后的声音更快接上。** 默认开启智能保活，暂停后短时间内继续播放，通常可以省去重新唤醒 HDMI 的等待。每台屏幕都能单独记住启动方式、音量、静音和音量上限。
 
 > [!TIP]
-> **[下载适用于 Apple 芯片的安装包 ↗](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.0/DisplayVolumeLab-0.6.0-arm64.pkg)**　·　[版本说明与 SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.0)<br>
+> **[下载适用于 Apple 芯片的安装包 ↗](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg)**　·　[版本说明与 SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2)<br>
 > 双击安装，无需 Xcode 或开发者账号。请先保存工作，安装后需要手动重启 Mac。
 
 ## 兼容性
@@ -31,11 +31,11 @@
 | 显示器 | 在「音频 MIDI 设置」里能找到对应输出，系统识别为 HDMI 或 DisplayPort |
 | 声音格式 | 48,000 Hz、双声道、单音频流、32 位浮点。暂不支持多声道和压缩码流直通 |
 
-USB-C 转接器和扩展坞要看 macOS 实际识别出的音频类型。0.6.0 已在一台 Mi Monitor 上实测 HDMI。其他型号和 DisplayPort 仍需要更多用户验证。
+USB-C 转接器和扩展坞要看 macOS 实际识别出的音频类型。0.6.2 已在一台 Mi Monitor 上实测 HDMI。其他型号和 DisplayPort 仍需要更多用户验证。
 
 ## 快速开始
 
-1. **下载安装包。** 打开 [0.6.0 发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.0)，选择 `DisplayVolumeLab-0.6.0-arm64.pkg`。升级前请暂停音频并退出「显示器音量」。
+1. **下载安装包。** 打开 [0.6.2 发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2)，选择 `DisplayVolumeLab-0.6.2-arm64.pkg`。升级前请暂停音频并退出「显示器音量」。
 2. **安装并重启。** 双击 `.pkg`，按 macOS 提示完成管理员验证。它会为这台 Mac 的所有用户安装驱动和服务。安装完成后手动重启。
 3. **选择显示器。** 在「应用程序」打开「显示器音量」，确认目标显示器。首次使用建议保留默认设置。暂停播放，用遥控器调低硬件音量，再点 **启用显示器音量**。想继续用耳机就点 **仅保存**。
 4. **试一下音量键。** 启用后点 **检查音量键**，在 15 秒内按音量减小键或静音键。检查只读取系统音量，实际出声请用常用播放器确认。设置完成后可以退出应用。
@@ -46,6 +46,17 @@ USB-C 转接器和扩展坞要看 macOS 实际识别出的音频类型。0.6.0 �
 </p>
 
 [查看首次设置界面](docs/assets/first-run.png) · [安装失败或没有声音](docs/SETUP.md#使用与排障) · [卸载与恢复](docs/SETUP.md#卸载)
+
+## 暂停后，多久能接着听？
+
+在「高级设置 → 启动方式」中选择，停播后按 **⌘S** 保存。两种模式都保留原来的缓冲偏好。
+
+| 启动方式 | 适合的场景 | 停播后 |
+| --- | --- | --- |
+| **智能保活（默认）** | 日常视频、音乐和通话 | 按使用情况保持就绪约 0.8～15 秒，之后释放输出 |
+| **超低延迟** | 游戏、间隔较长的短音效 | 虚拟设备为默认输出时持续预热，会增加待机功耗 |
+
+在一台 Mi Monitor 上，暂停 3 秒后首次转发从 0.6.1 的 138 毫秒缩短到 21 毫秒。完全释放 HDMI 后，首次播放仍可能等待超过 200 毫秒。这里测的是软件转发，扬声器实际出声还需要时间。[查看设置示例](docs/assets/startup.png) · [实测方法与限制](docs/PERFORMANCE.md)
 
 ## 接上屏幕时，声音去哪里？
 
