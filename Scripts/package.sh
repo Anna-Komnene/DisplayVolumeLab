@@ -9,5 +9,5 @@ for i in 0 1; do
   plutil -replace "$i.BundleIsRelocatable" -bool NO "$out/components.plist"
   plutil -replace "$i.BundleOverwriteAction" -string upgrade "$out/components.plist"
 done
-pkgbuild --root "$out/root" --component-plist "$out/components.plist" --ownership recommended --install-location / --identifier local.displayvolumelab.pkg --version 0.5.3 --scripts Packaging/Installer "$out/DisplayVolumeLab-0.5.3.pkg"
-pkgutil --payload-files "$out/DisplayVolumeLab-0.5.3.pkg" | grep -v '/\._'
+pkgbuild --root "$out/root" --component-plist "$out/components.plist" --ownership recommended --install-location / --identifier local.displayvolumelab.pkg --version 0.6.0 --scripts Packaging/Installer "$out/DisplayVolumeLab-0.6.0.pkg"
+pkgutil --payload-files "$out/DisplayVolumeLab-0.6.0.pkg" | grep -v '/\._'

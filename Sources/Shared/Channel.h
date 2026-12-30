@@ -10,17 +10,29 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <sys/mman.h>
 #include <xpc/xpc.h>
 namespace link04 {
 constexpr char service[] = "local.displayvolumelab.Relay";
-constexpr UInt32 version = 0x444c0503, capacity = 32768, limit = 24576, mask = capacity - 1;
+// Leave space for a cold HDMI start after a system audio restart. The
+// emergency cap is independent of the receiver's normal one-block threshold.
+constexpr UInt32 version = 0x444c0601, capacity = 65536, limit = 49152, mask = capacity - 1;
+static_assert(std::has_single_bit(capacity) && capacity - limit >= 2 * 2048);
 static_assert(std::atomic<UInt64>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
+struct GainSnapshot {
+    UInt64 profile = 0;
+    float left = .25f, right = .25f, leftRatio = 1.f, rightRatio = 1.f;
+    bool muted = false;
+};
+
 struct alignas(128) Channel {
     UInt32 magic = version;
     std::atomic<UInt32> running{0};
     std::atomic<float> left{.25f}, right{.25f};
     std::atomic<bool> mute{false};
+    std::atomic<float> leftRatio{1.f}, rightRatio{1.f};
+    std::atomic<UInt64> profile{0}, gainRevision{0}, routeEpoch{0};
     alignas(128) std::atomic<UInt64> write{0}, time{0}, dropped{0}, peak{0};
     std::atomic<UInt32> width{0}, late{0};
     alignas(128) std::atomic<UInt64> read{0}, rendered{0}, dry{0}, trim{0}, shorter{0}, longer{0};
@@ -34,6 +46,32 @@ struct alignas(128) Channel {
     static constexpr UInt32 group = 16;
     alignas(128) std::array<std::atomic<UInt64>, capacity> ring{};
     alignas(128) std::array<std::atomic<UInt64>, capacity / group> stamp{};
+    // The driver serializes writers under its existing control lock. The relay
+    // takes a coherent snapshot for persistence without locking across processes.
+    // Rendering still reads the three gain controls directly, without retries.
+    void storeGain(const GainSnapshot &v) {
+        ++gainRevision; // odd while updating
+        left = v.left;
+        right = v.right;
+        leftRatio = v.leftRatio;
+        rightRatio = v.rightRatio;
+        mute = v.muted;
+        profile.store(v.profile, std::memory_order_release);
+        ++gainRevision;
+    }
+    std::optional<GainSnapshot> gainSnapshot() const {
+        // Never spin if the writer was interrupted mid-update.
+        for (int n = 0; n < 3; ++n) {
+            const auto before = gainRevision.load();
+            if (before & 1)
+                continue;
+            GainSnapshot v{profile.load(), left.load(), right.load(),
+                           leftRatio.load(), rightRatio.load(), mute.load()};
+            if (before == gainRevision.load())
+                return v;
+        }
+        return std::nullopt;
+    }
     UInt64 advance(UInt64 target) {
         UInt64 before = read.load(std::memory_order_acquire);
         while (before < target)
@@ -84,17 +122,17 @@ struct alignas(128) Channel {
             s, sizeof(s),
             "running=%u,target=%s,available=%s,published=%s,priming=%s,queuedFrames=%u,queuedMS=%.3f,"
             "bufferFrames=%u,targetBufferFrames=%u,targetIOFrames=%u,targetIOMS=%.3f,dropped=%llu,underruns=%"
-            "llu,sampleRate=48000,targetStartError=%d,version=0.5.3,writeBlock=%u,written=%llu,read=%llu,"
+            "llu,sampleRate=48000,targetStartError=%d,version=0.6.0,writeBlock=%u,written=%llu,read=%llu,"
             "trimmed=%llu,compressed=%llu,stretched=%llu,guard=%u,phaseFrames=%d,peak=%llu,late=%u,targetID=%"
             "u,waitUS=%d,leadUS=%d,mode=%u,applied=%u,changes=%u,outPeak=%.9g,safety=%u,clients=%u,hooks=%u,"
-            "paced=%u",
+            "paced=%u,routeEpoch=%llu",
             running.load(), active.load() ? "yes" : "no", ok ? "yes" : "no", ok ? "yes" : "no",
             prime.load() ? "yes" : "no", q, q / 48., width.load(), physical.load(), actual.load(),
             actual.load() / 48., dropped.load(), dry.load(), error.load(), width.load(), write.load(),
             rendered.load(), trim.load(), shorter.load(), longer.load(), UInt32(protect.load()), phase.load(),
             peak.load(), late.load(), id.load(), wait.load(), lead.load(), requested.load(), applied.load(),
             changes.load(), double(peakOut.load()), safety.load(), clients.load(), hooks.load(),
-            paced.load());
+            paced.load(), routeEpoch.load());
         return CFStringCreateWithCString(nullptr, s, kCFStringEncodingUTF8);
     }
 };

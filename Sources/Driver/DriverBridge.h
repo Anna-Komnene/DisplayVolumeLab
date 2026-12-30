@@ -14,6 +14,7 @@ inline dispatch_queue_t queue = nullptr;
 inline xpc_connection_t peer = nullptr;
 inline xpc_object_t memory = nullptr;
 inline void (*notify)(bool) = nullptr;
+inline bool (*restore)(xpc_object_t) = nullptr;
 inline bool available() { return ready.load(std::memory_order_acquire); }
 inline void state(bool flag) {
     if (ready.exchange(flag) != flag && notify)
@@ -32,6 +33,27 @@ inline void send(bool attach) {
         xpc_dictionary_set_value(msg, "region", memory);
     xpc_connection_send_message(peer, msg);
     xpc_release(msg);
+}
+inline void sendGain() {
+    if (!peer || parked || !ch || !ch->profile.load(std::memory_order_acquire))
+        return;
+    auto msg = xpc_dictionary_create_empty();
+    xpc_dictionary_set_string(msg, "op", "gain");
+    xpc_connection_send_message(peer, msg);
+    xpc_release(msg);
+}
+// Only control changes come here. The audio path never schedules dispatch work.
+// A wheel burst updates the shared scalars immediately but only needs one hint
+// per window. Clear the pending flag before sending so the last step is kept.
+inline void gainChanged() {
+    static std::atomic<bool> pending{false};
+    if (!queue || pending.exchange(true))
+        return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), queue, ^{
+      pending = false;
+      if (available())
+          sendGain();
+    });
 }
 inline void connect();
 inline void resume() {
@@ -132,17 +154,36 @@ inline void connect() {
               xpc_release(ack);
           } else {
               parked = false;
-              state(xpc_dictionary_get_bool(e, "available"));
+              if (!xpc_dictionary_get_bool(e, "available")) {
+                  state(false);
+                  return;
+              }
+              const auto profile = xpc_dictionary_get_uint64(e, "profile");
+              if (!profile || !ch || !restore) {
+                  state(false);
+                  return;
+              }
+              // An availability update may repeat during device discovery.
+              // Never replay a saved level over subsequent user adjustments.
+              const bool changed = ch->profile.load(std::memory_order_acquire) != profile;
+              if (changed && !restore(e)) {
+                  state(false);
+                  return;
+              }
+              state(true);
+              if (changed)
+                  sendGain();
           }
       }
     });
     xpc_connection_resume(c);
     send(true);
 }
-inline void initialize(void (*change)(bool)) {
+inline void initialize(void (*change)(bool), bool (*apply)(xpc_object_t)) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
       notify = change;
+      restore = apply;
       void *p = mmap(nullptr, link04::bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
       if (p == MAP_FAILED)
           return;
@@ -175,12 +216,9 @@ inline void running(bool value) {
       send(false);
     });
 }
-inline void gain(float l, float r, bool m) {
-    if (!ch)
-        return;
-    ch->left = l;
-    ch->right = r;
-    ch->mute = m;
+inline void gain(const link04::GainSnapshot &v) {
+    if (ch)
+        ch->storeGain(v);
 }
 inline void late() {
     if (ch)
@@ -193,6 +231,6 @@ inline void push(const float *data, UInt32 frames) {
 inline CFStringRef copyStatus() {
     if (ch)
         return ch->status(available());
-    return CFStringCreateCopy(nullptr, CFSTR("version=0.5.3,available=no,published=no,error=noMemory"));
+    return CFStringCreateCopy(nullptr, CFSTR("version=0.6.0,available=no,published=no,error=noMemory"));
 }
 } // namespace bridge

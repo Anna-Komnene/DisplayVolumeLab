@@ -13,7 +13,10 @@ flowchart LR
     C --> D["转发服务<br/>增益与静音"]
     D --> E["HDMI 或 DisplayPort"]
     F["系统音量键"] -.-> B
-    G["设置应用"] -. "选择显示器与缓冲" .-> D
+    G["设置应用"] -. "通过 displayctl 保存预设" .-> D
+    G -. "手动切换或撤销" .-> H["macOS 默认输出"]
+    D -. "一次性授权" .-> I["当前用户的 DisplayWatch"]
+    I -. "按策略自动切换" .-> H
 ```
 
 实线是音频数据，虚线是控制操作。驱动向共享内存写入样本和控制值，转发服务负责物理设备的 I/O。音频回调中避免分配内存、加锁、写日志、访问磁盘和同步 IPC。与 HAL 宿主通信时，先释放状态锁，避免同步回读导致死锁。
@@ -25,11 +28,19 @@ flowchart LR
 | 键盘滚轮、静音和声道平衡 | [PureDriver.cpp](Sources/Driver/PureDriver.cpp) | [DriverTests.cpp](Tests/DriverTests.cpp) |
 | 跨进程传输和队列 | [DriverBridge.h](Sources/Driver/DriverBridge.h) · [Channel.h](Sources/Shared/Channel.h) | [ChannelTests.cpp](Tests/ChannelTests.cpp) |
 | 播放、时钟、欠载与缓冲恢复 | [RelayService.cpp](Sources/Relay/RelayService.cpp) · [Receiver.h](Sources/Relay/Receiver.h) · [Relay.h](Sources/Relay/Relay.h) | [StreamTests.cpp](Tests/StreamTests.cpp) · [RecoveryTests.cpp](Tests/RecoveryTests.cpp) |
-| 首次设置与撤销输出切换 | [设置应用](Sources/Settings/) | [FlowTests.swift](Tests/FlowTests.swift) · [OutputRouteTests.swift](Tests/OutputRouteTests.swift) |
-| 显示器选择、重连与偏好 | [DisplayCtl.mm](Sources/CLI/DisplayCtl.mm) · [DisplayWatch.cpp](Sources/CLI/DisplayWatch.cpp) · [ClientTarget.h](Sources/Shared/ClientTarget.h) | [PreferenceTests.cpp](Tests/PreferenceTests.cpp) · [TargetTests.cpp](Tests/TargetTests.cpp) |
+| 首次设置、预设编辑与切换确认 | [设置应用](Sources/Settings/) · [DisplayCtl.mm](Sources/CLI/DisplayCtl.mm) | [SetupTests.swift](Tests/SetupTests.swift) · [FlowTests.swift](Tests/FlowTests.swift) |
+| 多屏选择、音量上限与旧偏好迁移 | [Profiles.h](Sources/Shared/Profiles.h) · [Preferences.h](Sources/Shared/Preferences.h) | [ProfileTests.cpp](Tests/ProfileTests.cpp) · [PreferenceTests.cpp](Tests/PreferenceTests.cpp) |
+| 自动接管、耳机保护与撤销 | [DisplayWatch.cpp](Sources/CLI/DisplayWatch.cpp) · [Routing.h](Sources/Shared/Routing.h) · [OutputRoute.swift](Sources/Settings/OutputRoute.swift) | [RoutePolicyTests.cpp](Tests/RoutePolicyTests.cpp) · [OutputRouteTests.swift](Tests/OutputRouteTests.swift) |
 | 本机工具、签名和安装 | [Tools](Tools/) · [Scripts](Scripts/) · [Packaging](Packaging/) | `./Setup.command --check` 和本地 `--package-only` |
 
-后台服务与当前用户可能看到不同的 Core Audio 设备编号。跨进程使用已保存的设备身份进行匹配，避免把进程内编号当作持久标识。修改共享内存布局时，同步核对两端协议版本和升级行为。
+## 修改设备选择和接管逻辑
+
+0.6.0 可以记住多台显示器，每次向一台转发声音。调试时要分开检查两个动作。
+
+1. **转发服务选择物理设备。** 当前屏幕仍可用时，插入另一台屏幕不会替换它。首选屏幕断开后，只有唯一匹配的自动候选屏幕可以接替。显示器的音量、静音、声道平衡、音量上限、缓冲与接管策略保存在本机共享预设中。
+2. **前台用户切换系统输出。** 自动接管须先领取一次性授权，再按策略检查当前输出。耳机保护开启时，接入即切换仅接受已确认的内置扬声器或目标显示器的直连音频。独立设置的提示音输出保持原样。手动和自动切换共用当前用户的撤销记录，显示器切换或驱动重新连接后，旧记录随 `routeEpoch` 变化而失效。
+
+后台服务、命令行工具和设置应用可能看到不同的 Core Audio 设备编号。用当前会话的设备指纹在各进程内分别解析目标，参考 [ClientTarget.h](Sources/Shared/ClientTarget.h) 和 [TargetTests.cpp](Tests/TargetTests.cpp)。设备重名、编号复用、显示器断开和用户中途改选都应有离线测试覆盖。修改共享内存布局时，同步核对两端协议版本和升级行为。
 
 [Tests/Legacy](Tests/Legacy/) 保存早期驱动作为三组离线测试的参考实现，测试用例覆盖缓冲、变长音频块和模拟时钟漂移。实际安装的驱动来自 [Sources/Driver](Sources/Driver/)。单独构建 Xcode 工程只会生成驱动，完整本机安装请使用 [Setup.command](Setup.command)。
 

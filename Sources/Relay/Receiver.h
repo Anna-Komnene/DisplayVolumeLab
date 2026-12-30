@@ -82,25 +82,35 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
     s->actual = n;
     if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
         s->lead = int(AudioConvertHostTimeToNanos(future->mHostTime - now) / 1000);
+    else
+        s->lead = -1;
     const auto pos = s->read.load(), rendered = s->rendered.load();
     FillOutputBufferList(out, n);
     const auto end = s->read.load();
     if (end == pos + n && s->rendered.load() == rendered + n) {
         // Four timestamps per callback estimate mean input residence, including split blocks.
         UInt64 elapsed = 0;
+        unsigned valid = 0;
         for (unsigned j = 0; j < 4; j++) {
             auto stamp = s->stamp[((pos + (2 * j + 1) * n / 8) & link04::mask) / Channel::group].load(
                 std::memory_order_relaxed);
-            if (stamp && now > stamp)
+            if (stamp && now > stamp) {
                 elapsed += now - stamp;
+                ++valid;
+            }
         }
-        s->wait = int(AudioConvertHostTimeToNanos(elapsed / 4) / 1000);
+        s->wait = valid ? int(AudioConvertHostTimeToNanos(elapsed / valid) / 1000) : -1;
     } else
         s->wait = -1;
     float peak = 0;
-    if (b.mData) {
-        const float *p = static_cast<const float *>(b.mData);
-        const unsigned length = b.mDataByteSize / sizeof(float);
+    // Either one interleaved buffer or two mono buffers. Bound each scan to
+    // the rendered block even if a malformed list advertises extra space.
+    for (UInt32 index = 0; index < out->mNumberBuffers; ++index) {
+        const auto &buffer = out->mBuffers[index];
+        if (!buffer.mData)
+            continue;
+        const float *p = static_cast<const float *>(buffer.mData);
+        const unsigned length = std::min<unsigned>(buffer.mDataByteSize / sizeof(float), n * 2);
         unsigned i = 0;
         float a = 0, c = 0, d = 0;
         for (; i + 3 < length; i += 4) {

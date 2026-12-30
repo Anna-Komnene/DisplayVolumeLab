@@ -74,7 +74,8 @@ std::atomic<UInt32> gPreferredBufferFrames{kDefaultBufferFrames};
 // is no second gain stage. Ratios are guarded by gStateMutex and survive
 // a trip to zero, so a wheel adjustment never recentres a panned signal.
 std::atomic<Float32> gVolumeMain{0.25f};
-Float32 gLeftRatio = 1, gRightRatio = 1;
+Float32 gLeftRatio = 1, gRightRatio = 1, gCeiling = 1;
+UInt64 gProfile = 0; // Protected by gStateMutex along with ratios and ceiling.
 std::atomic<Float32> gVolumeLeft{0.25f};
 std::atomic<Float32> gVolumeRight{0.25f};
 std::atomic_bool gMute{false};
@@ -234,7 +235,9 @@ void ReanchorTimelineLocked() {
     gAnchorHostTime.store(mach_absolute_time(), std::memory_order_release);
 }
 
-void SyncGainLocked() { bridge::gain(gVolumeLeft.load(), gVolumeRight.load(), gMute.load()); }
+void SyncGainLocked() {
+    bridge::gain({gProfile, gVolumeLeft.load(), gVolumeRight.load(), gLeftRatio, gRightRatio, gMute.load()});
+}
 
 // The host can synchronously query properties during PropertiesChanged.
 // Serialize availability changes, but never hold the state lock over a host call.
@@ -290,10 +293,94 @@ void NotifyLevel(AudioObjectID id) {
     gHost->PropertiesChanged(gHost, id, 2, changed);
 }
 
+// A complete profile must be installed before the relay may start this display.
+// The service owns device identity. This driver only receives an opaque generation
+// and bounded gain controls, never the UID or the user's display name.
+bool ApplyProfile(xpc_object_t message) {
+    const auto profile = xpc_dictionary_get_uint64(message, "profile");
+    const auto retain = xpc_dictionary_get_uint64(message, "retainProfile");
+    const auto percent = xpc_dictionary_get_uint64(message, "cap");
+    auto mute = xpc_dictionary_get_value(message, "muted");
+    if (!profile || !percent || percent > 100 || !mute || xpc_get_type(mute) != XPC_TYPE_BOOL)
+        return false;
+    auto scalar = [&](const char *key, float &result) {
+        auto field = xpc_dictionary_get_value(message, key);
+        if (!field || xpc_get_type(field) != XPC_TYPE_DOUBLE)
+            return false;
+        double value = xpc_double_get_value(field);
+        if (!(value >= 0 && value <= 1))
+            return false;
+        result = Float32(value);
+        return true;
+    };
+    float left, right, lRatio, rRatio;
+    if (!scalar("left", left) || !scalar("right", right) ||
+        !scalar("leftRatio", lRatio) || !scalar("rightRatio", rRatio))
+        return false;
+    const float ceiling = Float32(percent) / 100.f;
+    bool muted = xpc_bool_get_value(mute);
+    float level = std::max(left, right);
+    if (level > 0) {
+        lRatio = left / level;
+        rRatio = right / level;
+    } else if (std::max(lRatio, rRatio) != 1.f) {
+        // At zero there is no amplitude from which to infer a balance.
+        return false;
+    }
+    bool mainChanged, leftChanged, rightChanged, muteChanged;
+    {
+        std::lock_guard<std::mutex> lock(gStateMutex);
+        if (gProfile == profile)
+            return true;
+        // A wheel or mute event can arrive while the relay saves settings.
+        // Carry it forward only for an exact same-display predecessor.
+        if (retain && retain == gProfile) {
+            left = gVolumeLeft.load();
+            right = gVolumeRight.load();
+            level = std::max(left, right);
+            lRatio = gLeftRatio;
+            rRatio = gRightRatio;
+            muted = gMute.load();
+        }
+        if (level > ceiling) {
+            level = ceiling;
+            left = level * lRatio;
+            right = level * rRatio;
+        }
+        gProfile = profile;
+        gCeiling = ceiling;
+        gLeftRatio = lRatio;
+        gRightRatio = rRatio;
+        leftChanged = gVolumeLeft.exchange(left) != left;
+        rightChanged = gVolumeRight.exchange(right) != right;
+        mainChanged = gVolumeMain.exchange(level) != level;
+        muteChanged = gMute.exchange(muted) != muted;
+        SyncGainLocked();
+        if (!gDevicePublished.load())
+            return true;
+    }
+    // Keep synchronous host re-entry off the transport queue. During first
+    // publication the host reads the restored controls as part of enumeration.
+    dispatch_async(gPublicationQueue, ^{
+      if (!gDevicePublished.load())
+          return;
+      if (mainChanged)
+          NotifyLevel(kObjectIDVolumeMain);
+      if (leftChanged)
+          NotifyLevel(kObjectIDVolumeLeft);
+      if (rightChanged)
+          NotifyLevel(kObjectIDVolumeRight);
+      if (muteChanged)
+          Notify(kObjectIDMute, kAudioBooleanControlPropertyValue);
+    });
+    return true;
+}
+
 void SetLevel(AudioObjectID id, Float32 value) {
     bool mainChanged, leftChanged, rightChanged;
     {
         std::lock_guard<std::mutex> lock(gStateMutex);
+        value = std::min(value, gCeiling);
         // Compare normalized values exactly. A second identical HAL write
         // needs no work, but a genuine one-ULP change must not be lost.
         if (Volume(id) == value)
@@ -319,6 +406,7 @@ void SetLevel(AudioObjectID id, Float32 value) {
         SyncGainLocked();
     }
 
+    bridge::gainChanged();
     // The host may re-enter the driver when notified. All related properties
     // and the relay must already agree, with the state lock released.
     if (mainChanged)
@@ -524,7 +612,7 @@ OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
         mach_timebase_info(&tb);
         gTicksPerPeriod = (1.0e9 * tb.denom / tb.numer) * kZeroTimestampPeriodFrames / kDefaultSampleRate;
         ReanchorTimelineLocked();
-        bridge::initialize(AvailabilityChanged);
+        bridge::initialize(AvailabilityChanged, ApplyProfile);
         {
             std::lock_guard<std::mutex> lock(gStateMutex);
             SyncGainLocked();
@@ -1347,6 +1435,7 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID object
             gMute.store(muted, std::memory_order_release);
             SyncGainLocked();
         }
+        bridge::gainChanged();
         Notify(kObjectIDMute, kAudioBooleanControlPropertyValue);
         return noErr;
     }

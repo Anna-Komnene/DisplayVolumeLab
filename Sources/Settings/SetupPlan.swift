@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 import Foundation
 
+struct DisplayPreset: Equatable, Sendable {
+    var mode = 0
+    var policy = 1
+    var protect = true
+    var cap = 100
+
+    var valid: Bool {
+        [0, 128, 256].contains(mode) && (0...2).contains(policy) && (1...100).contains(cap)
+    }
+}
+
 struct Snapshot: Codable, Sendable {
     struct Device: Codable, Equatable, Identifiable, Sendable {
         let id: UInt32
@@ -9,9 +20,32 @@ struct Snapshot: Codable, Sendable {
         let compatible: Bool
         let selected: Bool
         let reason: String
+        let key: String
+        var policy = 1
+        var protect = true
+        var cap = 100
+        var mode = 0
+        var remembered = false
+        var volume = 0.0
+        var muted = false
+
+        var preset: DisplayPreset {
+            DisplayPreset(mode: mode, policy: policy, protect: protect, cap: cap)
+        }
+
+        // AudioObjectIDs belong to a process. A new displayctl invocation can
+        // report a different one, or recycle an ID for a same-name display.
         func matches(_ other: Device) -> Bool {
-            id == other.id && id != 0 && name == other.name && transport == other.transport &&
-            compatible && other.compatible
+            !key.isEmpty && key == other.key && name == other.name && transport == other.transport &&
+                compatible && other.compatible && id != 0 && other.id != 0
+        }
+
+        func label(in snapshot: Snapshot) -> String {
+            let duplicates = snapshot.devices.filter { $0.name == name && $0.transport == transport }
+            let title = name.isEmpty ? "未命名显示器" : name
+            // A short suffix distinguishes look-alikes without exposing a UID.
+            let suffix = duplicates.count > 1 ? " · #\(id)" : ""
+            return title + " · " + transport + suffix
         }
     }
     let devices: [Device]
@@ -21,52 +55,91 @@ struct Snapshot: Codable, Sendable {
     let autoSwitch: Bool
     let driverReady: Bool
     let playing: Bool
+    var relayID: UInt32 = 0
+    var challenge = ""
 
-    var eligible: [Device] { devices.filter { $0.compatible && $0.id != 0 } }
-    var saved: Device? { configured ? eligible.first(where: { $0.selected }) : nil }
+    var eligible: [Device] {
+        let counts = Dictionary(grouping: devices, by: \.key)
+        return devices.filter {
+            $0.compatible && $0.id != 0 && !$0.key.isEmpty && counts[$0.key]?.count == 1 &&
+                $0.preset.valid && (0...1).contains($0.volume)
+        }
+    }
+    var saved: Device? {
+        let targets = eligible.filter(\.selected)
+        return configured && targets.count == 1 ? targets.first : nil
+    }
+    var canResolveTarget: Bool {
+        relayID != 0 && challenge.utf8.count == 32 && challenge.allSatisfy { $0.isHexDigit }
+    }
 }
 
 struct SetupPlan: Sendable {
     let snapshot: Snapshot
-    var selected: UInt32
-    var mode: Int
-    var autoSwitch: Bool
+    var selected: String {
+        didSet { if !selected.isEmpty { requiresSelection = false } }
+    }
+    private var requiresSelection = false
+    private var edits: [String: DisplayPreset] = [:]
 
     init(_ state: Snapshot, keeping draft: SetupPlan? = nil) {
         snapshot = state
-        mode = state.mode
-        autoSwitch = state.autoSwitch
         let choices = state.eligible
-        selected = state.saved?.id ?? (!state.configured && choices.count == 1 ? choices[0].id : 0)
-        // A refresh can preserve a user's edits, but must never transfer a draft
-        // to a new same-name output or overwrite a concurrent settings change.
-        if let old = draft, old.changed, old.sameSettings(as: state) {
-            guard let candidate = old.device, choices.contains(where: { candidate.matches($0) }) else {
-                selected = 0
+        selected = state.saved?.key ?? (!state.configured && choices.count == 1 ? choices[0].key : "")
+        guard let old = draft else { return }
+        // Restore only the edits whose source preset is still current. Volume
+        // and mute can change during playback and aren't part of a draft.
+        for candidate in choices {
+            guard let edit = old.edits[candidate.key],
+                  old.unchanged(candidate, in: old.snapshot) else { continue }
+            edits[candidate.key] = edit
+        }
+        // Never silently preselect a replacement on a second automatic refresh.
+        if old.requiresSelection {
+            selected = ""
+            requiresSelection = true
+            return
+        }
+        if old.changed {
+            guard let candidate = old.device, old.unchanged(candidate, in: state),
+                  old.sameSettings(as: state) else {
+                selected = ""
+                requiresSelection = true
                 return
             }
             selected = old.selected
-            mode = old.mode
-            autoSwitch = old.autoSwitch
         }
     }
-    var device: Snapshot.Device? { snapshot.eligible.first { $0.id == selected } }
-    var changed: Bool {
-        device != nil && (!snapshot.configured || snapshot.saved?.id != selected ||
-                          mode != snapshot.mode || autoSwitch != snapshot.autoSwitch)
+    var device: Snapshot.Device? { snapshot.eligible.first { $0.key == selected } }
+    var preset: DisplayPreset {
+        get { edits[selected] ?? device?.preset ?? DisplayPreset() }
+        set {
+            guard let device else { return }
+            edits[selected] = newValue == device.preset ? nil : newValue
+        }
     }
-    var canSave: Bool { changed && !snapshot.playing && [0, 128, 256].contains(mode) }
-    var ready: Bool { snapshot.driverReady && snapshot.saved?.id == selected && device != nil }
-    func sameSettings(as fresh: Snapshot) -> Bool {
-        fresh.configured == snapshot.configured && fresh.saved?.id == snapshot.saved?.id &&
-        fresh.mode == snapshot.mode && fresh.autoSwitch == snapshot.autoSwitch
+    var changesTarget: Bool { device != nil && snapshot.saved?.key != selected }
+    var changed: Bool { changesTarget || (device != nil && device?.preset != preset) }
+    var canSave: Bool { changed && !snapshot.playing && preset.valid }
+    var ready: Bool { snapshot.driverReady && snapshot.saved?.key == selected && device != nil }
+
+    private func unchanged(_ device: Snapshot.Device, in state: Snapshot) -> Bool {
+        state.eligible.contains {
+            device.matches($0) && device.preset == $0.preset && device.remembered == $0.remembered
+        }
+    }
+    private func sameSettings(as fresh: Snapshot) -> Bool {
+        fresh.configured == snapshot.configured && fresh.saved?.key == snapshot.saved?.key &&
+            fresh.mode == snapshot.mode && fresh.autoSwitch == snapshot.autoSwitch &&
+            fresh.saved?.preset == snapshot.saved?.preset
     }
     func mayApply(to fresh: Snapshot) -> Bool {
-        guard let selectedDevice = device, canSave, !fresh.playing, sameSettings(as: fresh) else { return false }
-        return fresh.eligible.contains { selectedDevice.matches($0) }
+        guard let device, canSave, !fresh.playing, sameSettings(as: fresh) else { return false }
+        return unchanged(device, in: fresh)
     }
     func saved(in fresh: Snapshot) -> Bool {
-        guard let d = device, let active = fresh.saved else { return false }
-        return active.matches(d) && fresh.mode == mode && fresh.autoSwitch == autoSwitch
+        guard let device, let current = fresh.saved else { return false }
+        return device.matches(current) && current.preset == preset && fresh.mode == preset.mode &&
+            fresh.autoSwitch == (preset.policy != 0)
     }
 }

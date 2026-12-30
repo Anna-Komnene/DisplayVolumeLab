@@ -2,7 +2,7 @@
 // One-shot, unprivileged GUI client. Never changes the system output. The
 // relay validates the caller and resolves the Core Audio ID independently.
 #import <Foundation/Foundation.h>
-#include "Preferences.h"
+#include "Profiles.h"
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -48,19 +48,42 @@ NSString *textField(xpc_object_t object, const char *name, NSString *fallback) {
     return bytes && *bytes ? [NSString stringWithUTF8String:bytes] ?: fallback : fallback;
 }
 
-xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int autoSwitch) {
+struct Options {
+    UInt32 policy = 0, protect = 0, cap = 0;
+    setup::Challenge session{};
+};
+
+bool challenge(xpc_object_t reply, setup::Challenge &salt) {
+    if (!reply || xpc_get_type(reply) != XPC_TYPE_DICTIONARY || !xpc_dictionary_get_bool(reply, "ok"))
+        return false;
+    size_t n = 0;
+    auto data = xpc_dictionary_get_data(reply, "session", &n);
+    if (!data || n != salt.size())
+        return false;
+    std::memcpy(salt.data(), data, n);
+    return true;
+}
+
+xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int autoSwitch,
+                  const Options *options = nullptr) {
     auto queue = dispatch_queue_create("local.displayvolumelab.Settings.reply", DISPATCH_QUEUE_SERIAL);
     auto connection =
         xpc_connection_create_mach_service(service, queue, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED);
     if (!connection)
         return nil;
     auto message = xpc_dictionary_create_empty();
-    xpc_dictionary_set_string(message, "op", standby ? "standby" : target ? "apply" : "list");
+    xpc_dictionary_set_string(message, "op", standby ? "standby" : options ? "applyProfile" : target ? "apply" : "list");
     if (target) {
         // Omit "id" deliberately. Older relays reject this request rather than
         // silently ignoring a user's choice to disable automatic switching.
         setup::describe(message, target->uid);
         xpc_dictionary_set_uint64(message, "mode", mode);
+        if (options) {
+            xpc_dictionary_set_uint64(message, "policy", options->policy);
+            xpc_dictionary_set_bool(message, "protect", options->protect);
+            xpc_dictionary_set_uint64(message, "cap", options->cap);
+            xpc_dictionary_set_data(message, "session", options->session.data(), options->session.size());
+        }
         if (autoSwitch >= 0)
             xpc_dictionary_set_bool(message, "autoSwitch", autoSwitch != 0);
     }
@@ -81,8 +104,10 @@ xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int au
 }
 
 int list(xpc_object_t response) {
-    if (!xpc_dictionary_get_value(response, "configured"))
-        return fail(@"转发服务版本过旧，请完整安装 0.5.3 或更新版本，重启 Mac 后刷新。");
+    setup::Challenge salt;
+    auto saved = xpc_dictionary_get_array(response, "profiles");
+    if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured"))
+        return fail(@"转发服务版本过旧，请完整安装 0.6.0 或更新版本，重启 Mac 后刷新。");
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
     const auto mode = xpc_dictionary_get_uint64(response, "mode");
@@ -93,7 +118,25 @@ int list(xpc_object_t response) {
         NSString *name = [[NSString alloc] initWithBytes:device.name.data()
                                                   length:device.name.size()
                                                 encoding:NSUTF8StringEncoding];
+        const auto key = setup::deviceKey(device.uid, salt);
+        xpc_object_t preset = nullptr;
+        for (size_t i = 0; i < xpc_array_get_count(saved); ++i) {
+            auto entry = xpc_array_get_dictionary(saved, i);
+            const char *savedKey = entry ? xpc_dictionary_get_string(entry, "key") : nullptr;
+            if (savedKey && key == savedKey) {
+                preset = entry;
+                break;
+            }
+        }
         [choices addObject:@{
+            @"key" : [NSString stringWithUTF8String:key.c_str()],
+            @"remembered" : @(preset != nullptr),
+            @"policy" : @(preset ? xpc_dictionary_get_uint64(preset, "policy") : 1),
+            @"protect" : @(preset ? xpc_dictionary_get_bool(preset, "protect") : true),
+            @"cap" : @(preset ? xpc_dictionary_get_uint64(preset, "cap") : 100),
+            @"mode" : @(preset ? xpc_dictionary_get_uint64(preset, "mode") : 0),
+            @"volume" : @(preset ? xpc_dictionary_get_double(preset, "volume") : .25),
+            @"muted" : @(preset && xpc_dictionary_get_bool(preset, "muted")),
             @"id" : @(device.id),
             @"transport" : device.transport == kAudioDeviceTransportTypeHDMI ? @"HDMI" : @"DisplayPort",
             @"name" : name ?: @"",
@@ -104,6 +147,8 @@ int list(xpc_object_t response) {
     }
     NSDictionary *snapshot = @{
         @"devices" : choices,
+        @"challenge" : [NSString stringWithUTF8String:setup::hex(salt).c_str()],
+        @"relayID" : @(xpc_dictionary_get_uint64(response, "id")),
         @"mode" : @(mode),
         @"configured" : @(xpc_dictionary_get_bool(response, "configured")),
         @"autoSwitch" : @(xpc_dictionary_get_bool(response, "autoSwitch")),
@@ -127,14 +172,27 @@ int main(int argc, const char **argv) {
         const bool apply = (argc == 4 || argc == 5) && std::strcmp(argv[1], "apply") == 0;
         const bool query = argc == 2 && std::strcmp(argv[1], "list") == 0;
         UInt32 target = 0, mode = 0, automatic = 0;
-        if ((!query && !apply && !standby) ||
+        const bool byKey = argc == 7 && !std::strcmp(argv[1], "apply-key");
+        Options opts;
+        if ((!query && !apply && !standby && !byKey) ||
+            (byKey && (std::strlen(argv[2]) != 64 || !parseNumber(argv[3], mode) ||
+                       !parseNumber(argv[4], opts.policy) || !parseNumber(argv[5], opts.protect) ||
+                       opts.protect > 1 || !parseNumber(argv[6], opts.cap) ||
+                       !setup::options(mode, opts.policy, opts.cap))) ||
             (apply && (!parseNumber(argv[2], target) || !target || !parseNumber(argv[3], mode) ||
                        !setup::allowedMode(mode) ||
                        (argc == 5 && (!parseNumber(argv[4], automatic) || automatic > 1)))))
             return fail(@"用法  displayctl list  或  displayctl apply <设备编号> <0|128|256> [0|1]", 64);
         mi::Candidate selected;
-        if (apply) {
+        if (apply || byKey) {
+            if (byKey && !challenge(send(nullptr, 0, false, -1), opts.session))
+                return fail(@"服务未就绪，请重新检测。");
             auto devices = mi::displayDevices(true);
+            if (byKey) {
+                target = setup::unique(devices, [&](std::string_view uid) {
+                    return setup::deviceKey(uid, opts.session) == argv[2];
+                });
+            }
             for (const auto &device : devices)
                 if (device.id == target) {
                     auto reason = incompatibility(device, devices);
@@ -146,7 +204,8 @@ int main(int argc, const char **argv) {
             if (!selected.id)
                 return fail(@"没有找到所选显示器。请检查连接后刷新。");
         }
-        auto reply = send(apply ? &selected : nullptr, mode, standby, argc == 5 ? int(automatic) : -1);
+        auto reply = send((apply || byKey) ? &selected : nullptr, mode, standby,
+                          argc == 5 ? int(automatic) : -1, byKey ? &opts : nullptr);
         if (!reply)
             return fail(@"音频转发服务响应超时，请刷新后确认当前设置。");
         if (xpc_get_type(reply) != XPC_TYPE_DICTIONARY)

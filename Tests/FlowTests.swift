@@ -8,9 +8,11 @@ private actor FakeSetup: SetupIO {
     enum Mode { case normal, denyOnce, ignore, changeOutput, waitForDriver }
     private var mode: Mode
     private var ids: [UInt32]
-    private var saved: UInt32?
-    private var block = 0
-    private var autoSwitch = true
+    private var saved: String?
+    private var presets = [String: DisplayPreset]()
+    private var keySuffix = ""
+    private var outputID: UInt32 = 41
+    private var sequence: UInt32 = 0
     private var active = false
     private var previous = "Speakers"
     private var level: Float = 0.25
@@ -24,39 +26,48 @@ private actor FakeSetup: SetupIO {
          mode: Mode = .normal) {
         self.ids = ids
         self.mode = mode
-        if mode == .waitForDriver { saved = ids.first }
+        if mode == .waitForDriver { saved = ids.first.map { String($0) } }
         self.canUse = compatible
         self.playing = playing
     }
 
     func list() async throws -> Snapshot {
-        let devices = ids.map {
-            Snapshot.Device(id: $0, name: "Screen", transport: "HDMI", compatible: canUse,
-                            selected: $0 == saved, reason: canUse ? "" : "Unsupported format")
+        sequence += 1
+        let devices = ids.map { id in
+            let key = String(id) + keySuffix
+            let preset = presets[key] ?? DisplayPreset()
+            return Snapshot.Device(id: id, name: "Screen", transport: "HDMI", compatible: canUse,
+                                   selected: key == saved, reason: canUse ? "" : "Unsupported format",
+                                   key: key, policy: preset.policy, protect: preset.protect,
+                                   cap: preset.cap, mode: preset.mode, remembered: presets[key] != nil,
+                                   volume: 0.25)
         }
-        return Snapshot(devices: devices, mode: block, status: "", configured: saved != nil,
-                        autoSwitch: autoSwitch, driverReady: driverReady, playing: playing)
+        let current = saved.flatMap { presets[$0] } ?? DisplayPreset()
+        return Snapshot(devices: devices, mode: current.mode, status: "", configured: saved != nil,
+                        autoSwitch: current.policy != 0, driverReady: driverReady, playing: playing,
+                        relayID: sequence + 100, challenge: String(format: "%032x", sequence))
     }
 
-    func save(_ id: UInt32, _ mode: Int, _ auto: Bool) async throws {
-        events.append("save \(id) \(mode) \(auto)")
-        saved = id
-        block = mode
-        autoSwitch = auto
+    func save(_ key: String, _ preset: DisplayPreset) async throws {
+        events.append("save \(key) \(preset.mode) \(preset.policy) \(preset.protect) \(preset.cap)")
+        saved = key
+        presets[key] = preset
         driverReady = true
-        if self.mode == .changeOutput { previous = "Headphones" }
+        if mode == .changeOutput { previous = "Headphones" }
     }
     func wake() async { events.append("wake"); driverReady = true }
     func current() async -> OutputRoute {
         let route = OutputRoute(isActive: active, canRestore: active,
                                 currentName: active ? "Display Volume Lab" : previous,
-                                restoreName: active ? previous : "", volume: active ? level : nil, muted: false)
+                                restoreName: active ? previous : "", volume: active ? level : nil, muted: false,
+                                currentID: active ? 808 : outputID)
         if let nextLevel { level = nextLevel; self.nextLevel = nil }
         return route
     }
 
-    func activate(_ id: UInt32) async throws {
-        events.append("activate \(id)")
+    func activate(key: String, challenge: String, relayID: UInt32) async throws {
+        precondition(key == saved && relayID == sequence + 100 && challenge == String(format: "%032x", sequence))
+        events.append("activate \(key)")
         if mode == .denyOnce {
             mode = .normal
             throw Fault.routeDenied
@@ -65,6 +76,8 @@ private actor FakeSetup: SetupIO {
     }
     func restore() async throws { events.append("restore"); active = false }
     func hotPlug(_ newIDs: [UInt32]) { ids = newIDs }
+    func replaceWithLookAlike() { keySuffix = "-replacement" }
+    func sameNameOutput() { outputID += 1 }
     func nextKeyPress() { nextLevel = 0.375 }
 
     func expect(_ expected: [String], line: UInt = #line) {
@@ -84,7 +97,7 @@ private actor FakeSetup: SetupIO {
         await service.expect([])
         precondition(model.canContinue && !model.active && !model.checking)
         await model.proceed()
-        await service.expect(["save 42 0 true", "activate 42"])
+        await service.expect(["save 42 0 1 true 100", "activate 42"])
         precondition(model.active && model.route?.canRestore == true && model.error == nil)
         await service.nextKeyPress()
         model.checkKeys()
@@ -102,15 +115,15 @@ private actor FakeSetup: SetupIO {
         let auto = FakeSetup()
         let prefs = SetupModel(io: auto)
         await prefs.reload()
-        prefs.edit { $0.mode = 128; $0.autoSwitch = false }
+        prefs.edit { $0.preset.mode = 128; $0.preset.policy = 0 }
         await prefs.reload(automatic: true)
-        await prefs.proceed(switchNow: false)
-        await auto.expect(["save 42 128 false"])
-        precondition(!prefs.active && prefs.plan?.ready == true && prefs.plan?.autoSwitch == false)
-        prefs.edit { $0.autoSwitch = true }
-        await prefs.proceed(switchNow: false)
-        await auto.expect(["save 42 128 true"])
-        precondition(!prefs.active && prefs.plan?.autoSwitch == true)
+        await prefs.saveOnly()
+        await auto.expect(["save 42 128 0 true 100"])
+        precondition(!prefs.active && prefs.plan?.ready == true && prefs.plan?.preset.policy == 0)
+        prefs.edit { $0.preset.policy = 1 }
+        await prefs.saveOnly()
+        await auto.expect(["save 42 128 1 true 100"])
+        precondition(!prefs.active && prefs.plan?.preset.policy == 1)
 
         for blocked in [FakeSetup([]), FakeSetup([0]), FakeSetup([23, 24]),
                         FakeSetup(compatible: false), FakeSetup(playing: true)] {
@@ -140,7 +153,7 @@ private actor FakeSetup: SetupIO {
         let retry = SetupModel(io: denied)
         await retry.reload()
         await retry.proceed()
-        await denied.expect(["save 42 0 true", "activate 42"])
+        await denied.expect(["save 42 0 1 true 100", "activate 42"])
         precondition(!retry.active && !retry.busy && retry.error != nil && retry.plan?.ready == true)
         await retry.proceed()
         await denied.expect(["activate 42"])
@@ -150,15 +163,72 @@ private actor FakeSetup: SetupIO {
         let verify = SetupModel(io: ignored)
         await verify.reload()
         await verify.proceed()
-        await ignored.expect(["save 42 0 true", "activate 42"])
+        await ignored.expect(["save 42 0 1 true 100", "activate 42"])
         precondition(!verify.active && verify.error != nil)
 
         let changed = FakeSetup(mode: .changeOutput)
         let concurrent = SetupModel(io: changed)
         await concurrent.reload()
         await concurrent.proceed()
-        await changed.expect(["save 42 0 true"])
+        await changed.expect(["save 42 0 1 true 100"])
         precondition(concurrent.error != nil && concurrent.route?.currentName == "Headphones")
+        let collision = FakeSetup()
+        let reuse = SetupModel(io: collision)
+        await reuse.reload()
+        await collision.replaceWithLookAlike()
+        await reuse.proceed()
+        await collision.expect([])
+        precondition(reuse.error != nil && !reuse.active)
+
+        let renamedOutput = FakeSetup()
+        let sources = SetupModel(io: renamedOutput)
+        await sources.reload()
+        await renamedOutput.sameNameOutput()
+        await sources.saveOnly()
+        await renamedOutput.expect([])
+        precondition(sources.error != nil)
+
+        let dual = FakeSetup([42, 77])
+        let switcher = SetupModel(io: dual)
+        await switcher.reload()
+        switcher.edit {
+            $0.selected = "42"
+            $0.preset = DisplayPreset(mode: 256, policy: 2, protect: false, cap: 65)
+        }
+        await switcher.saveOnly()
+        await dual.expect(["save 42 256 2 false 65"])
+        precondition(!switcher.active)
+        // Cmd-S and the save-only entry cannot route audio on a clean plan.
+        await switcher.saveOnly()
+        await dual.expect([])
+        await switcher.proceed()
+        await dual.expect(["activate 42"])
+        switcher.edit { $0.preset.cap = 50 }
+        await switcher.saveOnly()
+        await dual.expect(["save 42 256 2 false 50"])
+        precondition(switcher.active)
+        switcher.edit { $0.selected = "77" }
+        precondition(switcher.changingDisplay && !switcher.canSaveOnly)
+        precondition(switcher.plan?.preset == DisplayPreset())
+        await switcher.saveOnly()
+        await switcher.proceed(switchNow: false)
+        await switcher.proceed()
+        await dual.expect([])
+        let request = switcher.switchRequest!
+        switcher.switchRequest = nil
+        switcher.edit { $0.preset.cap = 72 }
+        await switcher.proceed(confirmed: request)
+        await dual.expect([])
+        precondition(switcher.error != nil)
+        await switcher.proceed()
+        let accepted = switcher.switchRequest!
+        switcher.switchRequest = nil
+        await switcher.proceed(confirmed: accepted)
+        await dual.expect(["save 77 0 1 true 72"])
+        precondition(switcher.active && switcher.plan?.selected == "77")
+        switcher.edit { $0.selected = "42" }
+        precondition(switcher.plan?.preset == DisplayPreset(mode: 256, policy: 2, protect: false, cap: 50))
+        print("PASS save-only safety, explicit target consent and per-display recall")
         print("PASS simulated first run, save only, reconnect preference, blocked devices, route failure, retry, restore and volume key.")
     }
 }

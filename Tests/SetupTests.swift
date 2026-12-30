@@ -5,8 +5,9 @@ import Foundation
 enum Test {
     static func main() throws {
         func display(_ id: UInt32, _ selected: Bool = false, _ compatible: Bool = true,
-                     _ name: String = "Example") -> Snapshot.Device {
-            .init(id: id, name: name, transport: "HDMI", compatible: compatible, selected: selected, reason: "")
+                     _ name: String = "Example", key: String? = nil, policy: Int = 1) -> Snapshot.Device {
+            .init(id: id, name: name, transport: "HDMI", compatible: compatible, selected: selected, reason: "",
+                  key: key ?? "screen-\(id)", policy: policy, remembered: selected)
         }
         func state(_ devices: [Snapshot.Device], saved: Bool = false, playing: Bool = false,
                    ready: Bool = true, auto: Bool = true) -> Snapshot {
@@ -18,11 +19,11 @@ enum Test {
         let off = state([])
         precondition(!SetupPlan(off).canSave)
         precondition(!SetupPlan(state([display(55, false, false)])).canSave)
-        precondition(SetupPlan(state([display(0)])).selected == 0)
+        precondition(SetupPlan(state([display(0)])).selected.isEmpty)
         let initial = state([old], ready: false)
         let decoded = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(initial))
         let first = SetupPlan(decoded)
-        precondition(first.canSave && first.selected == 11 && !first.ready)
+        precondition(first.canSave && first.selected == old.key && !first.ready)
         precondition(first.mayApply(to: initial))
         precondition(!first.mayApply(to: state([old], playing: true)))
         precondition(!first.mayApply(to: state([display(11, false, true, "Other")])))
@@ -30,23 +31,78 @@ enum Test {
         precondition(!first.mayApply(to: state([old], saved: true)))
         let multiple = state([old, other])
         var pick = SetupPlan(multiple)
-        precondition(pick.selected == 0 && !pick.canSave)
-        pick.selected = 22
-        pick.autoSwitch = false
+        precondition(pick.selected.isEmpty && !pick.canSave)
+        pick.selected = other.key
+        pick.preset.policy = 0
         precondition(pick.canSave && !pick.saved(in: multiple))
         let kept = SetupPlan(multiple, keeping: pick)
-        precondition(!kept.autoSwitch && kept.selected == 22)
-        precondition(SetupPlan(initial, keeping: pick).selected == 0)
-        let done = state([display(22, true)], saved: true, auto: false)
+        precondition(kept.preset.policy == 0 && kept.selected == other.key)
+        precondition(SetupPlan(initial, keeping: pick).selected.isEmpty)
+        let done = state([display(22, true, policy: 0)], saved: true, auto: false)
         precondition(pick.saved(in: done))
         var configured = SetupPlan(done)
         precondition(configured.ready && !configured.canSave)
-        configured.mode = 128
+        configured.preset.mode = 128
         precondition(configured.canSave)
-        configured.mode = 1024
+        configured.preset.mode = 1024
         precondition(!configured.canSave)
         let absent = SetupPlan(state([other], saved: true))
-        precondition(absent.selected == 0 && !absent.canSave && !absent.ready)
+        precondition(absent.selected.isEmpty && !absent.canSave && !absent.ready)
+        precondition(first.preset == DisplayPreset(mode: 0, policy: 1, protect: true, cap: 100))
+        let replacement = state([display(11, true, key: "new-screen")])
+        precondition(!first.mayApply(to: replacement))
+        var changedScreen = SetupPlan(replacement, keeping: first)
+        precondition(changedScreen.selected.isEmpty)
+        changedScreen = SetupPlan(replacement, keeping: changedScreen)
+        precondition(changedScreen.selected.isEmpty && !changedScreen.canSave)
+        changedScreen.selected = "new-screen"
+        precondition(SetupPlan(replacement, keeping: changedScreen).canSave)
+        precondition(first.mayApply(to: state([display(52, true, key: old.key)])))
+        precondition(!SetupPlan(state([display(11, key: "")])).canSave)
+        precondition(SetupPlan(state([display(11), display(22, key: old.key)])).snapshot.eligible.isEmpty)
+
+        var profiled = display(22, false, policy: 2)
+        profiled.remembered = true
+        profiled.mode = 128
+        profiled.cap = 59
+        profiled.protect = false
+        profiled.muted = true
+        profiled.volume = 0.43
+        let profiles = state([old, profiled], saved: true)
+        var custom = SetupPlan(profiles)
+        custom.preset.cap = 20
+        custom.selected = profiled.key
+        precondition(custom.changesTarget && custom.preset == profiled.preset)
+        precondition(custom.device?.muted == true && custom.device?.volume == 0.43)
+        custom.preset.cap = 70
+        custom = SetupPlan(profiles, keeping: custom)
+        precondition(custom.preset.cap == 70)
+        custom.selected = old.key
+        precondition(custom.preset.cap == 20 && !custom.changesTarget)
+        custom.selected = profiled.key
+        precondition(custom.preset.cap == 70 && custom.preset.policy == 2)
+        profiled.cap = 35
+        let conflict = state([old, profiled], saved: true)
+        precondition(!custom.mayApply(to: conflict))
+        precondition(SetupPlan(conflict, keeping: custom).selected.isEmpty)
+        for cap in [-1, 0, 1, 100, 101] {
+            custom.preset.cap = cap
+            precondition(custom.canSave == (1...100).contains(cap))
+        }
+        custom.preset.cap = 50
+        for policy in [-1, 0, 1, 2, 3] {
+            custom.preset.policy = policy
+            precondition(custom.canSave == (0...2).contains(policy))
+        }
+        var routing = profiles
+        routing.relayID = 87
+        routing.challenge = "0123456789abcdef0123456789abcdef"
+        precondition(routing.canResolveTarget)
+        routing.challenge = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        precondition(!routing.canResolveTarget)
+        routing.challenge = "1234"
+        precondition(!routing.canResolveTarget)
+        print("PASS per-display presets, policy, volume limits and key validation")
         print("PASS first run, device identity, saved settings, routing consent, hot-plug races and active audio")
     }
 }

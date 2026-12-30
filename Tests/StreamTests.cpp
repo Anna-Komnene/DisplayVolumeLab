@@ -40,7 +40,46 @@ int main() {
         assert(ch.prime && !ch.queued() && ch.dry == 0 && ch.dropped == 0);
         assert(ch.peakOut == 0.f);
     }
+    // Right-only audio in two independent buffers must report the same
+    // peak as the equivalent interleaved stream. Include invalid stamps to
+    // check that missing observations neither dilute nor fabricate latency.
+    struct SplitBuffers {
+        UInt32 count;
+        AudioBuffer channels[2];
+    };
+    constexpr unsigned frames = 128;
+    std::array<float, frames> left{}, right{};
+    SplitBuffers split{2, {{1, sizeof(left), left.data()}, {1, sizeof(right), right.data()}}};
+    AudioBufferList pair{1, {{2, frames * 8, out.data()}}};
+    auto *separate = reinterpret_cast<AudioBufferList *>(&split);
+    for (unsigned j = 0; j < frames; ++j) {
+        in[j * 2] = 0;
+        in[j * 2 + 1] = -1;
+    }
     ch.running = 1;
+    ch.lead = 22;
+    for (auto *layout : {separate, &pair}) {
+        put(frames);
+        auto pos = ch.read.load();
+        for (unsigned j = 0; j < frames; j += Channel::group)
+            ch.stamp[((pos + j) & link04::mask) / Channel::group] = 0;
+        if (layout == separate) {
+            ch.stamp[((pos + 16) & link04::mask) / Channel::group] =
+                AudioGetCurrentHostTime() - AudioConvertNanosToHostTime(1000000000);
+        }
+        render(0, nullptr, nullptr, nullptr, layout, nullptr, nullptr);
+        assert(ch.peakOut == .5f && ch.lead == -1);
+        if (layout == separate)
+            assert(ch.wait >= 999999 && left.back() == 0 && right.back() == -.5f);
+        else
+            assert(ch.wait == -1 && out[254] == 0 && out[255] == -.5f);
+    }
+    ch.mute = true;
+    put(frames);
+    render(0, nullptr, nullptr, nullptr, separate, nullptr, nullptr);
+    assert(ch.peakOut == 0.f && left.back() == 0 && right.back() == 0);
+    ch.mute = false;
+    std::puts("PASS split and interleaved right-channel peak, mute and missing timestamps.");
     put(128);
     assert(FetchFrames(out.data(), 128) == 128);
     assert(FetchFrames(out.data(), 128) == 0 && ch.dry == 1 && ch.prime && ch.protect);

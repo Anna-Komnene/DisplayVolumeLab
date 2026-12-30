@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume Lab 0.5. Client HAL calls live in this unprivileged process.
+// Display Volume Lab 0.6. Client HAL calls live in this unprivileged process.
 // The control queue owns the device lifecycle, preferences and XPC connections.
 #include "Receiver.h"
 #include <notify.h>
 #include "Recovery.h"
-#include "Preferences.h"
+#include "Profiles.h"
+#include <cerrno>
 #include <dispatch/dispatch.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -20,6 +21,14 @@ constexpr char prefs[] = "/Library/Application Support/DisplayVolumeLab/State/ta
 using setup::Preference;
 AudioDeviceID justSaved = 0;
 Preference config;
+setup::Profiles profiles;
+size_t activeProfile = 0;
+setup::Challenge session{};
+UInt64 generationID = 0, retainProfile = 0;
+bool withdrawing = false;
+bool gainsPending = false, gainsDirty = false, writeError = false, awaitingProfile = false;
+bool tuneFailed = false;
+constexpr char profilesPath[] = "/Library/Application Support/DisplayVolumeLab/State/profiles-v1";
 dispatch_queue_t control;
 xpc_connection_t source = nullptr;
 size_t mapped = 0;
@@ -50,26 +59,92 @@ void arm(bool value) {
 UInt64 now() { return AudioGetCurrentHostTime(); }
 UInt64 ms(UInt64 n) { return AudioConvertNanosToHostTime(n * 1000000ULL); }
 void load() {
-    std::array<unsigned char, sizeof(Preference) + 1> bytes{};
-    int fd = open(prefs, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0)
+    arc4random_buf(session.data(), session.size());
+    // Leave the old target file untouched for rollback. Never fall back to an
+    // old display if a newer database is malformed or unreadable.
+    int fd = open(profilesPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    bool legacy = fd < 0 && errno == ENOENT;
+    if (legacy)
+        fd = open(prefs, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        writeError = errno != ENOENT;
         return;
-    auto n = read(fd, bytes.data(), bytes.size());
+    }
+    struct stat info{};
+    std::vector<unsigned char> data;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 &&
+        size_t(info.st_size) <= setup::maxFileBytes) {
+        data.resize(info.st_size);
+        if (read(fd, data.data(), data.size()) != ssize_t(data.size()))
+            data.clear();
+    }
     close(fd);
-    if (n > 0)
-        config = setup::decode({bytes.data(), size_t(n)});
+    profiles = legacy ? setup::Profiles::migrate(setup::decode(data)) :
+                        setup::Profiles::parse(data).value_or(setup::Profiles{});
+    if (profiles.entries.empty())
+        writeError = true;
+    else
+        config = profiles.entries.front().binding;
 }
-bool save(const Preference &p) {
+bool save(const setup::Profiles &store, bool checkIdle = false) {
+    auto data = store.encode();
+    if (data.empty())
+        return false;
     char path[] = "/Library/Application Support/DisplayVolumeLab/State/settings.XXXXXX";
     int fd = mkstemp(path);
     if (fd < 0)
         return false;
-    bool ok = write(fd, &p, sizeof(p)) == sizeof(p) && fsync(fd) == 0;
-    close(fd);
-    if (ok && rename(path, prefs) == 0)
+    const bool ok = write(fd, data.data(), data.size()) == ssize_t(data.size()) && fsync(fd) == 0;
+    if (close(fd) == 0 && ok && (!checkIdle || !shared || !shared->running) &&
+        rename(path, profilesPath) == 0)
         return true;
     unlink(path);
     return false;
+}
+void flushGain() {
+    if (gainsDirty) {
+        writeError = !save(profiles);
+        gainsDirty = writeError;
+    }
+}
+void captureGain() {
+    if (!target || !shared || !generationID || activeProfile >= profiles.entries.size())
+        return;
+    auto value = shared->gainSnapshot();
+    if (!value || value->profile != generationID)
+        return;
+    auto &p = profiles.entries[activeProfile];
+    if (p.left == value->left && p.right == value->right && p.leftRatio == value->leftRatio &&
+        p.rightRatio == value->rightRatio && p.muted == value->muted)
+        return;
+    auto updated = p;
+    updated.left = value->left;
+    updated.right = value->right;
+    updated.leftRatio = value->leftRatio;
+    updated.rightRatio = value->rightRatio;
+    updated.muted = value->muted;
+    if (!updated.valid())
+        return;
+    p = updated;
+    gainsDirty = true;
+    // One pending write across a wheel burst. No file access on the HAL path.
+    if (!gainsPending) {
+        gainsPending = true;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC), control, ^{
+          gainsPending = false;
+          flushGain();
+        });
+    }
+}
+void newGeneration(bool newRoute, UInt64 retain = 0) {
+    retainProfile = retain;
+    generationID = now();
+    awaitingProfile = target != 0;
+    if (newRoute && shared)
+        shared->routeEpoch = generationID;
+}
+bool profileReady() {
+    return shared && generationID && shared->profile.load(std::memory_order_acquire) == generationID;
 }
 UInt32 frames(AudioDeviceID id) {
     UInt32 n = 0;
@@ -274,14 +349,30 @@ void announce() {
     auto msg = xpc_dictionary_create_empty();
     xpc_dictionary_set_uint64(msg, "version", version);
     xpc_dictionary_set_bool(msg, "available", target != 0);
+    if (target) {
+        const auto &p = profiles.entries[activeProfile];
+        xpc_dictionary_set_uint64(msg, "profile", generationID);
+        if (retainProfile)
+            xpc_dictionary_set_uint64(msg, "retainProfile", retainProfile);
+        xpc_dictionary_set_uint64(msg, "cap", p.cap);
+        xpc_dictionary_set_double(msg, "left", p.left);
+        xpc_dictionary_set_double(msg, "right", p.right);
+        xpc_dictionary_set_double(msg, "leftRatio", p.leftRatio);
+        xpc_dictionary_set_double(msg, "rightRatio", p.rightRatio);
+        xpc_dictionary_set_bool(msg, "muted", p.muted);
+    }
     xpc_connection_send_message(source, msg);
     xpc_release(msg);
 }
 void halt() {
     leaveMixer();
     if (proc) {
-        AudioDeviceStop(target, proc);
-        AudioDeviceDestroyIOProcID(target, proc);
+        const OSStatus stop = AudioDeviceStop(target, proc);
+        const OSStatus destroy = AudioDeviceDestroyIOProcID(target, proc);
+        // Never recycle a mapping while an old I/O callback might still run.
+        if (stop && destroy && stop != kAudioHardwareBadDeviceError &&
+            destroy != kAudioHardwareBadDeviceError)
+            _Exit(71);
         proc = nullptr;
     }
     hardware.restore();
@@ -298,6 +389,8 @@ void halt() {
     retryAt = 0;
 }
 void releaseSource() {
+    captureGain();
+    flushGain();
     halt();
     if (shared) {
         munmap(shared, mapped);
@@ -339,20 +432,64 @@ void shouldRoute() {
     routeUntil = now() + ms(10000);
     notify_post("local.displayvolumelab.route");
 }
+bool retired() {
+    const auto id = virtualDevice();
+    UInt32 alive = 1;
+    return !shared || (!shared->running &&
+                       (!id || (mi::read(id, kAudioDevicePropertyDeviceIsAlive, alive) && !alive)));
+}
+void rescanAfterWithdrawal(unsigned attempts) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), control, ^{
+      if (!withdrawing)
+          return;
+      if (!retired()) {
+          if (attempts > 1)
+              rescanAfterWithdrawal(attempts - 1);
+          return; // Future device changes can retry without polling.
+      }
+      scan();
+      tick();
+    });
+}
 void scan() {
     if (manualPark)
         return;
-    auto found = setup::saved(mi::displayDevices(true), config);
+    if (withdrawing && !retired())
+        return;
+    if (withdrawing && shared)
+        shared->advance(shared->write.load());
+    withdrawing = false;
+    auto devices = mi::displayDevices(true);
+    const auto selected = profiles.choose(devices, target ? activeProfile : 0);
+    const auto chosen = profiles.entries.empty() ? Preference{} : profiles.entries[selected].binding;
+    auto found = setup::saved(devices, chosen);
     if (found != justSaved)
         justSaved = 0;
     observeDevice(found);
     if (found && !suitable(found))
         found = 0;
-    if (found != target) {
+    // A new physical output must never inherit the previous output's stream.
+    // Withdraw the virtual endpoint before a different saved profile appears.
+    if (target && (selected != activeProfile || !found)) {
+        captureGain();
         halt();
+        target = 0;
+        routeUntil = 0;
+        newGeneration(true);
+        announce();
+        withdrawing = true;
+        rescanAfterWithdrawal(10);
+        return;
+    }
+    if (found != target || selected != activeProfile) {
+        captureGain();
+        halt();
+        activeProfile = selected;
+        config = chosen;
         target = found;
-        fallback = false;
+        fallback = tuneFailed = false;
         routeUntil = parkToken = 0;
+        newGeneration(true);
         announce();
         if (found)
             shouldRoute();
@@ -372,6 +509,7 @@ void tune(UInt32 n) {
     auto v = virtualDevice();
     if (!n || busy || !v || v == target)
         return;
+    tuneFailed = false;
     bool a = virt.set(v, n);
     bool b = a && hardware.set(target, n);
     if (!a || !b) {
@@ -379,6 +517,8 @@ void tune(UInt32 n) {
         hardware.restore();
         virt.restore();
         shared->applied = 0;
+        shared->physical = frames(target);
+        tuneFailed = true;
         return;
     }
     shared->applied = n;
@@ -409,7 +549,7 @@ bool exclusiveOutput(AudioDeviceID id) {
     return own;
 }
 void start() {
-    if (!target || !shared || proc)
+    if (!target || !profileReady() || proc)
         return;
     UInt32 other = 1;
     busy = !mi::read(target, kAudioDevicePropertyDeviceIsRunningSomewhere, other) || other;
@@ -418,6 +558,7 @@ void start() {
     if (fallback && fallbackSince && now() - fallbackSince > ms(60000))
         fallback = false;
     receiver::reset();
+    tuneFailed = false;
     shared->error = 0;
     dryAtStart = shared->dry.load();
     recovery = {};
@@ -441,7 +582,7 @@ void tick() {
     if (!shared)
         return;
 
-    if (!target)
+    if (!target || !profileReady())
         return;
     auto t = now();
     if (shared->running.load()) {
@@ -475,7 +616,10 @@ void tick() {
             // take over buffers which have since been changed by another client.
             fallback = true;
             fallbackSince = now();
-            tune(256);
+            if (exclusiveOutput(target))
+                tune(256);
+            else
+                busy = true;
         }
         if (proc && recovery.observe(shared->dry.load(), shared->rendered.load(), shared->protect.load(),
                                      !shared->prime.load(), shared->width.load(), shared->actual.load(),
@@ -515,10 +659,11 @@ void expireIfDetached() {
           _Exit(0);
     });
 }
-void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
+void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
     auto reply = xpc_dictionary_create_reply(msg);
     if (!reply)
         return;
+    captureGain();
     const char *error = nullptr;
     if (!consoleUser(peer))
         error = "仅允许当前登录用户更改输出设置。";
@@ -531,28 +676,61 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
         // Re-read the resolved object immediately before persisting it.
         // An object number may have been reused during a hot-plug.
         const auto selected = mi::identify(id, true);
-        if (!modeField || xpc_get_type(modeField) != XPC_TYPE_UINT64 || !setup::allowedMode(mode) ||
+        size_t saltSize = 0;
+        auto salt = xpc_dictionary_get_data(msg, "session", &saltSize);
+        if (byKey && (!xpc_dictionary_get_value(msg, "policy") || !salt || saltSize != session.size() ||
+                      std::memcmp(salt, session.data(), session.size())))
+            error = "设备列表已过期，请刷新后重新选择。";
+        else if (!modeField || xpc_get_type(modeField) != XPC_TYPE_UINT64 || !setup::allowedMode(mode) ||
             (autoField && xpc_get_type(autoField) != XPC_TYPE_BOOL))
             error = "缓冲或自动切换设置无效，请重新选择。";
         else if (!id || !selected.id || setup::resolve({&selected, 1}, msg) != id || !suitable(id))
             error = "显示器连接或音频格式已变化，请刷新后重新选择。";
+        else if (withdrawing || (target && shared && !profileReady()))
+            error = "正在切换显示器，请稍后再试。";
         else if (shared && shared->running.load())
             error = "请暂停正在播放的音频，再保存设置。";
         else {
-            Preference p;
-            p.mode = UInt32(mode);
-            p.autoSwitch = autoField ? UInt32(xpc_bool_get_value(autoField)) : config.autoSwitch;
-            std::memcpy(p.uid, selected.uid.c_str(), selected.uid.size() + 1);
-            if (!save(p))
+            captureGain();
+            const auto *old = profiles.lookup(selected.uid);
+            auto p = old ? *old : setup::Profile{};
+            if (!old)
+                std::memcpy(p.binding.uid, selected.uid.c_str(), selected.uid.size() + 1);
+            auto policyField = xpc_dictionary_get_value(msg, "policy");
+            auto protectField = xpc_dictionary_get_value(msg, "protect");
+            auto capField = xpc_dictionary_get_value(msg, "cap");
+            if ((policyField || protectField || capField) &&
+                (!policyField || !protectField || !capField ||
+                 xpc_get_type(policyField) != XPC_TYPE_UINT64 || xpc_get_type(protectField) != XPC_TYPE_BOOL ||
+                 xpc_get_type(capField) != XPC_TYPE_UINT64 ||
+                 !setup::options(mode, xpc_uint64_get_value(policyField), xpc_uint64_get_value(capField))))
+                error = "接管策略或音量上限无效。";
+            else if (policyField) {
+                p.policy = UInt32(xpc_uint64_get_value(policyField));
+                p.protect = xpc_bool_get_value(protectField);
+                p.limit(UInt32(xpc_uint64_get_value(capField)));
+            } else if (autoField)
+                p.policy = xpc_bool_get_value(autoField) ? setup::onConnect : setup::manual;
+            p.binding.mode = UInt32(mode);
+            p.binding.autoSwitch = p.policy != setup::manual;
+            auto next = profiles;
+            if (!error && !next.select(p))
+                error = "无法新增显示器，请检查设置或已保存数量。";
+            if (!error && !save(next, true))
                 error = "无法保存本地配置。";
-            else {
+            if (!error) {
+                bool changedDisplay = !target || std::strcmp(config.uid, p.binding.uid);
                 halt();
-                config = p;
-                // Revoke outstanding grants before the new setting is visible.
-                routeUntil = 0;
+                profiles = std::move(next);
+                config = p.binding;
+                activeProfile = 0;
+                gainsDirty = writeError = false;
+                routeUntil = parkToken = 0;
                 justSaved = id;
-                manualPark = false;
-                fallback = false;
+                manualPark = fallback = tuneFailed = false;
+                // Invalidate old acknowledgements before any scan can start I/O.
+                target = id;
+                newGeneration(changedDisplay, changedDisplay ? 0 : generationID);
                 scan();
                 announce();
             }
@@ -574,12 +752,30 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
         xpc_dictionary_set_uint64(reply, "mode", config.mode);
         xpc_dictionary_set_bool(reply, "configured", config.configured());
         xpc_dictionary_set_bool(reply, "autoSwitch", config.autoSwitch != 0);
-        xpc_dictionary_set_bool(reply, "driverReady", source && shared && !parkToken);
+        xpc_dictionary_set_bool(reply, "driverReady", source && shared && !parkToken && (!target || profileReady()));
+        xpc_dictionary_set_data(reply, "session", session.data(), session.size());
+        auto saved = xpc_array_create_empty();
+        for (const auto &p : profiles.entries) {
+            auto item = xpc_dictionary_create_empty();
+            xpc_dictionary_set_string(item, "key", setup::deviceKey(p.binding.uid, session).c_str());
+            xpc_dictionary_set_uint64(item, "mode", p.binding.mode);
+            xpc_dictionary_set_uint64(item, "policy", p.policy);
+            xpc_dictionary_set_bool(item, "protect", p.protect);
+            xpc_dictionary_set_uint64(item, "cap", p.cap);
+            xpc_dictionary_set_double(item, "volume", std::max(p.left, p.right));
+            xpc_dictionary_set_bool(item, "muted", p.muted);
+            xpc_array_append_value(saved, item);
+            xpc_release(item);
+        }
+        xpc_dictionary_set_value(reply, "profiles", saved);
+        xpc_release(saved);
         xpc_dictionary_set_bool(reply, "playing", shared && shared->running.load() != 0);
         if (config.configured() && monitored)
             setup::describe(reply, config.uid);
         char state[320];
-        if (!config.configured())
+        if (writeError)
+            snprintf(state, sizeof(state), "本地偏好读写失败，请检查权限并重新保存设置。");
+        else if (!config.configured())
             snprintf(state, sizeof(state), "请选择显示器并保存设置。");
         else if (!monitored)
             snprintf(state, sizeof(state), "已保存的显示器未连接，接入后请刷新。");
@@ -589,13 +785,17 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply) {
             snprintf(state, sizeof(state), "未找到已选显示器，请检查连接和音频格式。");
         else if (shared->error)
             snprintf(state, sizeof(state), "音频设备返回错误 %d，请检查输出。", shared->error.load());
-        else if (shared->active)
+        else if (!profileReady())
+            snprintf(state, sizeof(state), "正在恢复显示器的音量和静音设置。");
+        else if (shared->active) {
+            const auto applied = shared->applied.load();
+            const auto input = shared->width.load(), output = shared->actual.load();
+            const char *detail = setup::bufferStatus(fallback, tuneFailed, busy && config.mode,
+                                                     applied, input, output);
             snprintf(state, sizeof(state), "转发中 · 输入 %u 帧 · 输出 %u 帧 · 欠载 %llu 次%s",
-                     shared->width.load(), shared->actual.load(), shared->dry.load(),
-                     fallback ? " · 已回退到 256 帧" : "");
-        else
-            snprintf(state, sizeof(state), "驱动已连接 · 48 kHz 双声道 · 待机%s",
-                     fallback ? " · 本次已回退到 256 帧" : "");
+                     input, output, shared->dry.load(), detail);
+        } else
+            snprintf(state, sizeof(state), "驱动已连接 · 48 kHz 双声道 · 待机");
         xpc_dictionary_set_string(reply, "status", state);
     }
     xpc_connection_send_message(peer, reply);
@@ -627,6 +827,8 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
             mi::read(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultSystemOutputDevice, alerts) &&
             out && alerts && out != v && alerts != v;
         if (ok) {
+            captureGain();
+            flushGain();
             auto token = now();
             manualPark = true;
             halt();
@@ -648,15 +850,19 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
         bool ok = consoleUser(peer) && shared && source && routeUntil > now() &&
                   setup::mayRoute(config, target, justSaved) &&
                   xpc_dictionary_get_uint64(msg, "id") == target;
-        if (ok)
+        if (ok) {
             routeUntil = 0;
+            const auto &p = profiles.entries[activeProfile];
+            xpc_dictionary_set_uint64(reply, "policy", p.policy);
+            xpc_dictionary_set_bool(reply, "protect", p.protect);
+        }
         xpc_dictionary_set_bool(reply, "ok", ok);
         xpc_connection_send_message(peer, reply);
         xpc_release(reply);
         return;
     }
-    if (!strcmp(op, "list") || !strcmp(op, "apply")) {
-        settings(peer, msg, !strcmp(op, "apply"));
+    if (!strcmp(op, "list") || !strcmp(op, "apply") || !strcmp(op, "applyProfile")) {
+        settings(peer, msg, strcmp(op, "list") != 0, !strcmp(op, "applyProfile"));
         return;
     }
     if (halUser == uid_t(-1) || xpc_connection_get_euid(peer) != halUser)
@@ -680,7 +886,14 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
         source = peer;
         shared = static_cast<Channel *>(ptr);
         mapped = length;
+        shared->active = false;
+        shared->applied = 0;
+        shared->paced = 0;
+        shared->error = 0;
+        receiver::reset();
+        shared->advance(shared->write.load());
         auto previous = target;
+        newGeneration(true);
         scan();
         announce();
         if (previous && target == previous)
@@ -690,6 +903,12 @@ void incoming(xpc_connection_t peer, xpc_object_t msg) {
                xpc_dictionary_get_uint64(msg, "token") == parkToken) {
         releaseSource();
         _Exit(0);
+    } else if (!strcmp(op, "gain") && peer == source) {
+        captureGain();
+        if (awaitingProfile && profileReady()) {
+            awaitingProfile = false;
+            tick();
+        }
     } else if (!strcmp(op, "wake") && peer == source)
         tick();
 }

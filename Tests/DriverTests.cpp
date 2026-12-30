@@ -15,7 +15,10 @@ static link04::Channel channel;
 static std::atomic<unsigned> starts{0}, stops{0}, initCount{0}, changes{0};
 static std::atomic<bool> online{false};
 static void (*notify)(bool);
-inline void initialize(void (*f)(bool)) {
+static bool (*restore)(xpc_object_t);
+static unsigned gainHints = 0;
+inline void initialize(void (*f)(bool), bool (*apply)(xpc_object_t)) {
+    restore = apply;
     notify = f;
     initCount++;
 }
@@ -27,12 +30,11 @@ inline void running(bool b) {
         stops++;
     channel.running = b;
 }
-inline void gain(float a, float b, bool m) {
-    channel.left = a;
-    channel.right = b;
-    channel.mute = m;
+inline void gain(const link04::GainSnapshot &v) {
+    channel.storeGain(v);
     changes++;
 }
+inline void gainChanged() { ++gainHints; }
 inline void request() {}
 inline void clients(UInt32 n) { channel.clients=n; }
 inline void push(const float *p, UInt32 n) { channel.store(p, n); }
@@ -128,6 +130,15 @@ int main() {
     assert(bridge::channel.left == .25f && bridge::channel.right == .25f && !bridge::channel.mute &&
            bridge::changes == 1);
     assert(list() == 0 && StartIO(dr, dev, 1) != 0);
+    auto profile = xpc_dictionary_create_empty();
+    xpc_dictionary_set_uint64(profile, "profile", 1);
+    xpc_dictionary_set_uint64(profile, "cap", 100);
+    xpc_dictionary_set_bool(profile, "muted", false);
+    xpc_dictionary_set_double(profile, "left", .25);
+    xpc_dictionary_set_double(profile, "right", .25);
+    xpc_dictionary_set_double(profile, "leftRatio", 1.);
+    xpc_dictionary_set_double(profile, "rightRatio", 1.);
+    assert(bridge::restore(profile) && bridge::channel.profile == 1 && list() == 0);
     bridge::simulate(true);
     flush();
     assert(changes == 1 && list() == 1 && get<ID>(kObjectIDPlugIn, kAudioPlugInPropertyDeviceList) == dev);
@@ -135,7 +146,7 @@ int main() {
     auto info = get<AudioServerPlugInCustomPropertyInfo>(dev, kAudioObjectPropertyCustomPropertyInfoList);
     assert(info.mSelector == 'stat');
     auto stat = get<CFStringRef>(dev, 'stat');
-    assert(CFStringFind(stat, CFSTR("version=0.5.3"), 0).location != kCFNotFound);
+    assert(CFStringFind(stat, CFSTR("version=0.6.0"), 0).location != kCFNotFound);
     CFRelease(stat);
     for (auto k : {'tgud', 'rset', 'bfsz'}) {
         auto a = MakeAddress(k);
@@ -218,6 +229,83 @@ int main() {
     assert(put(mainID, scalar, .25f) == 0 && bridge::channel.left == .25f && bridge::channel.right == .25f);
     assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0);
     std::puts("PASS linked main, balance through zero, mute, dB, repeated control writes and object lists.");
+    // Switch profiles while still published. Limit the linked control, both
+    // channel controls and dB writes. Re-announcing must not undo a wheel step.
+    xpc_dictionary_set_uint64(profile, "profile", 2);
+    xpc_dictionary_set_uint64(profile, "cap", 40);
+    xpc_dictionary_set_bool(profile, "muted", true);
+    xpc_dictionary_set_double(profile, "left", .8);
+    xpc_dictionary_set_double(profile, "right", .4);
+    const auto oldMute = muteCalls;
+    assert(bridge::restore(profile));
+    flush();
+    auto saved = bridge::channel.gainSnapshot();
+    assert(saved && saved->profile == 2 && saved->left == .4f && saved->right == .2f &&
+           saved->leftRatio == 1.f && saved->rightRatio == .5f && saved->muted);
+    assert(muteCalls == oldMute + 1 && get<float>(mainID, scalar) == .4f);
+    auto hints = bridge::gainHints;
+    const auto capped = mainCalls;
+    for (unsigned i = 0; i < 1024; ++i)
+        assert(put(mainID, scalar, .625f) == 0);
+    assert(mainCalls == capped && bridge::gainHints == hints);
+    assert(put(mainID, scalar, .25f) == 0 && bridge::gainHints == hints + 1);
+    assert(bridge::restore(profile));
+    flush();
+    assert(get<float>(mainID, scalar) == .25f && get<float>(kObjectIDVolumeRight, scalar) == .125f);
+    assert(put(mainID, db, 0.f) == 0 && get<float>(mainID, scalar) == .4f);
+    assert(put(kObjectIDVolumeRight, db, 0.f) == 0 && get<float>(kObjectIDVolumeRight, scalar) == .4f);
+    assert(put(kObjectIDVolumeLeft, scalar, 1.f) == 0 && get<float>(kObjectIDVolumeLeft, scalar) == .4f);
+    assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 0u) == 0 && !bridge::channel.mute);
+    assert(bridge::gainHints == hints + 4);
+
+    // Restore silent, left-panned audio. A later wheel step recalls the
+    // balance, without inheriting the previous display's ceiling or mute.
+    xpc_dictionary_set_uint64(profile, "profile", 3);
+    xpc_dictionary_set_uint64(profile, "cap", 101);
+    assert(!bridge::restore(profile) && bridge::channel.profile == 2);
+    xpc_dictionary_set_uint64(profile, "cap", 75);
+    xpc_dictionary_set_double(profile, "left", NAN);
+    assert(!bridge::restore(profile) && bridge::channel.profile == 2);
+    xpc_dictionary_set_double(profile, "left", 0.);
+    xpc_dictionary_set_double(profile, "right", 0.);
+    xpc_dictionary_set_double(profile, "rightRatio", .5);
+    xpc_dictionary_set_bool(profile, "muted", false);
+    assert(bridge::restore(profile));
+    flush();
+    assert(bridge::channel.profile == 3 && !bridge::channel.left && !bridge::channel.right);
+    assert(put(mainID, scalar, 1.f) == 0 && bridge::channel.left == .75f && bridge::channel.right == .375f);
+    assert(put(mainID, scalar, 0.f) == 0);
+    saved = bridge::channel.gainSnapshot();
+    assert(saved && !saved->left && !saved->right && saved->leftRatio == 1.f &&
+           saved->rightRatio == .5f && !saved->muted);
+    std::puts("PASS restore before publication, profile caps, mute, stereo balance, duplicate and invalid profiles.");
+
+    // Save the same display while the wheel and mute button change. Stale
+    // snapshot fields must not undo either change, even with a silent pan.
+    xpc_dictionary_set_double(profile, "left", .125);
+    xpc_dictionary_set_double(profile, "right", .25);
+    auto update = [&](UInt64 next, UInt64 retain, UInt64 cap) {
+        xpc_dictionary_set_uint64(profile, "profile", next);
+        xpc_dictionary_set_uint64(profile, "retainProfile", retain);
+        xpc_dictionary_set_uint64(profile, "cap", cap);
+        assert(bridge::restore(profile));
+        flush();
+        saved = bridge::channel.gainSnapshot();
+        assert(saved && saved->profile == next);
+    };
+    assert(put(kObjectIDMute, kAudioBooleanControlPropertyValue, 1u) == 0);
+    update(4, 3, 60);
+    assert(!saved->left && !saved->right && saved->leftRatio == 1.f && saved->rightRatio == .5f && saved->muted);
+    assert(put(mainID, scalar, 1.f) == 0 && get<float>(mainID, scalar) == .6f);
+    update(5, 4, 30);
+    assert(saved->left == .3f && saved->right == .15f && saved->muted && get<float>(mainID, scalar) == .3f);
+    update(6, 5, 100);
+    assert(saved->left == .3f && saved->right == .15f && saved->muted);
+    // A stale predecessor must never carry gain across displays.
+    update(7, 5, 100);
+    assert(saved->left == .125f && saved->right == .25f && !saved->muted);
+    xpc_release(profile);
+    std::puts("PASS same-display save retains live mute, gain and silent balance only for an exact predecessor.");
     assert(StartIO(dr, dev, 1) == 0);
     assert(StartIO(dr, dev, 2) == 0 && bridge::starts == 1);
     double sample;

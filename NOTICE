@@ -55,6 +55,11 @@ diagnostic clients resolve the selected display within their own process.
 Version 0.5.3 adds a bilingual Installer distribution, a Developer ID signing
 workflow and package checks. Audio processing and preference formats are unchanged.
 
+Version 0.6.0 adds per-display preferences, capped volume, guarded output
+routing and profile synchronization between the HAL and the relay.
+Sources/Shared/Profiles.h and Sources/Shared/Routing.h are original
+contributions under LicenseRef-MITNC-1.1.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the
