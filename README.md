@@ -12,48 +12,41 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg"><b>下载 0.6.2 安装包</b></a>　·　<a href="#快速开始">快速开始</a>　·　<a href="docs/SETUP.md">安装与排障</a>　·　<a href="docs/PERFORMANCE.md">性能实测</a>　·　<a href="#开发者指南">开发者指南</a>　·　<a href="docs/README.en.md">English</a>
+  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg"><b>下载 0.7.0 正式版 · Apple 芯片</b></a>　·　<a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.7.0">版本说明</a>　·　<a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256">SHA-256</a>　·　<a href="docs/README.en.md">English</a>
+  <br><sub>macOS 15 或更高版本　·　Developer ID 签名　·　已通过 Apple 公证</sub>
 </p>
 
-接上 HDMI 或 DisplayPort 后，Mac 的音量滑块变灰了？**Display Volume Lab** 会在「系统设置 → 声音」里增加一个可调节的输出。用键盘音量键、静音键、滚轮或控制中心就能调节 Mac 发给显示器的声音。遥控器仍控制显示器本身的音量。
+连接 HDMI 或 DisplayPort 后，Mac 的音量滑块变灰了？**Display Volume Lab** 会为这台显示器添加可调节的音频输出。启用一次，就能用音量键、静音键、键盘滚轮或控制中心调节 Mac 发出的声音。遥控器仍控制显示器的硬件音量。
 
-> [!NOTE]
-> **公开下载的是 [0.6.2 安装包](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg)**，无需 Xcode 或开发者账号。[版本说明与 SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2)<br>
-> **0.7.0 是本地开发版，尚未发布。** 下方新界面和操作说明对应 0.7.0。[从源码安装](docs/SETUP.md#从源码安装)需要 Xcode 和本机开发签名。
-
-## 兼容性
-
-| 先检查这三项 | 支持范围 |
-| --- | --- |
-| Mac | Apple 芯片，macOS 15 或更高版本 |
-| 显示器 | 在「音频 MIDI 设置」里能找到对应输出，系统识别为 HDMI 或 DisplayPort |
-| 声音格式 | 48,000 Hz、双声道、单音频流、32 位浮点，块长不超过 2,048 帧 |
-
-0.7.0 只为确认无法用系统调节音量的显示器启用软件音量。**如果 macOS 已支持音量键，直接在声音设置里选显示器即可。** 设备信息不完整时，应用会等待重新检测。
-
-USB-C 转接器和扩展坞能否使用取决于 Mac 识别出的音频类型。暂不支持多声道和压缩码流直通。0.6.2 已在一台 Mi Monitor 上通过 HDMI 实测，其他型号和 DisplayPort 仍需要更多验证。
+**系统已经能调节音量？** 直接使用 macOS 即可。0.7.0 会跳过这类显示器。无法确认设备能力时，应用也会保留当前输出。
 
 ## 快速开始
 
-**安装公开版 0.6.2**　暂停播放、退出旧版设置应用，双击下载的 `.pkg`，按 macOS 提示授权。驱动和服务供整台 Mac 的用户共用。保存工作并手动重启，再打开「应用程序 → 显示器音量」。用遥控器调低音量，选中目标显示器，点「启用显示器音量」。想先保留当前输出，可点「仅保存」。[完整安装步骤](docs/SETUP.md#安装正式版)
-
-### 0.7.0 本地版一键启用
-
-1. **确认显示器。** 完整安装并重启后，打开「显示器音量」。首次使用时，若只有一台兼容屏幕，应用会自动选中它。多台可选时，点显示器名称选择。
-2. **点「启用音量键」。** 先暂停播放，用遥控器调低显示器音量。应用会保存设置并切换到 Display Volume Lab。正在用耳机时，按钮会写明要切换到哪台显示器。想继续用耳机就保留当前输出。
-3. **试一下音量键。** 点右上角齿轮 →「检查音量键」，在约 15 秒内按音量减小键或静音键。检查只读取音量变化。取消静音后用常用播放器确认出声，随后可以退出应用。
+1. **安装并重启。** 暂停播放，退出旧版设置应用。双击 [0.7.0 安装包](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)，按 macOS 提示完成管理员验证，然后手动重启 Mac。驱动和服务供整台 Mac 使用。升级会保留已有预设。
+2. **点「启用音量键」。** 打开「应用程序 → 显示器音量」。只有一台可用显示器时会自动选中，多台时点名称选择。首次切换前请先用遥控器调低显示器音量。
+3. **按音量减小键。** 用熟悉的播放器确认声音来自显示器。也可以点右上角齿轮 →「检查音量键」，在 15 秒内按音量键，检查系统读数。完成后就可以关闭设置窗口。
 
 <p align="center">
-  <img src="docs/assets/first-run.png" width="350" alt="首次启用显示器音量键">
-  <img src="docs/assets/volume-check.png" width="350" alt="已启用音量键，可切回 Mac 扬声器">
-  <br><sub>0.7.0 本地版 · 启用前与启用后，图中为模拟设备</sub>
+  <img src="docs/assets/first-run.png" width="350" alt="首次打开，点击启用音量键">
+  <img src="docs/assets/volume-check.png" width="350" alt="已启用，可一键切回 Mac 扬声器">
+  <br><sub>首次启用与日常使用 · 图中为模拟设备</sub>
 </p>
 
-[安装失败或没有声音](docs/SETUP.md#使用与排障) · [更新与升级](docs/SETUP.md#升级与安装位置) · [卸载与备份](docs/SETUP.md#卸载)
+[安装与排障](docs/SETUP.md) · [检查更新](docs/SETUP.md#升级与安装位置) · [卸载与备份](docs/SETUP.md#卸载) · [性能实测](docs/PERFORMANCE.md) · [开发者指南](#开发者指南)
+
+## 兼容性
+
+| 项目 | 要求 |
+| --- | --- |
+| Mac | Apple 芯片，macOS 15 或更高版本 |
+| 显示器 | 系统识别为 HDMI 或 DisplayPort，且输出音量固定 |
+| 声音格式 | 48,000 Hz、双声道、单音频流、32 位浮点，块长不超过 2,048 帧 |
+
+USB-C 转接器和扩展坞取决于 Mac 实际识别出的音频类型。暂不支持多声道和压缩码流直通。0.7.0 已在一台 Mi Monitor 上通过 HDMI 实测。其他型号与 DisplayPort 仍需更多实机验证。
 
 ## 接上屏幕时，声音去哪里？
 
-在 0.7.0 中点右上角齿轮（⌘,），为每台显示器选择「接入时」的行为。
+点右上角齿轮（⌘,），为每台显示器选择「接入时」的行为。
 
 | 选项 | 重连时的行为 |
 | --- | --- |
@@ -84,7 +77,7 @@ USB-C 转接器和扩展坞能否使用取决于 Mac 识别出的音频类型。
 
 默认启用智能保活，暂停后按使用情况保持就绪约 0.8～15 秒，随后释放输出。游戏或间隔较长的提示音可以试试齿轮里的「超低延迟」。它会在虚拟设备作为默认输出时持续预热，增加待机功耗。[查看设置示例](docs/assets/startup.png)
 
-历史测试中，同一台 Mi Monitor 暂停 3 秒后，首次软件转发时间从 0.6.1 的 138 毫秒缩短到 0.6.2 的 21 毫秒。这里没有测量扬声器实际出声时间。[实测方法与限制](docs/PERFORMANCE.md)
+HDMI 完全休眠后，首次播放可能仍需等待显示器唤醒。如果播放器持续输出静音，保活计时会推迟到它真正停止使用设备时开始。
 </details>
 
 <details>
@@ -95,16 +88,17 @@ USB-C 转接器和扩展坞能否使用取决于 Mac 识别出的音频类型。
 卸载前请停播，把声音和提示音都切换到其他输出，再从应用菜单选择「卸载显示器音量…」，按系统提示授权。卸载会保留本机配置和组件备份，完成后请手动重启 Mac。[卸载步骤](docs/SETUP.md#卸载)
 </details>
 
-## 历史实测 · 音量滚轮响应
+## 0.7.0 实测
 
-0.5.2 将左右声道联动到一个主音量控件。一次调节只需写入一次主音量，降到零再调回也会保留左右比例。
+在一台 Apple 芯片 Mac 和 Mi Monitor 上，通过 HDMI 观察已有音频流。写入与输出均为 128 帧。下列结果只代表这次测试。
 
-| 同一台 Mac 的实测中位数 | 0.5.0 | 0.5.2 |
-| --- | ---: | ---: |
-| 控制中心完成一次音量调节 | 77.5 ms | **17.5 ms** |
-| 系统报告音量条显示，可单独配对的操作 | 90 ms | **23 ms** |
+| 观察项目 | 结果 |
+| --- | --- |
+| 软件内部等待 | 三个完整采样窗口的 P95 为 1.74、2.87、2.20 毫秒 |
+| 驱动与转发服务合计 CPU | 30 秒窗口占单核 1.13%，另一次 14 秒窗口占 0.71% |
+| 本次稳定性 | 累计写入约 198 秒音频帧，未记录欠载或硬丢帧 |
 
-这是 0.5.0 和 0.5.2 的历史对比。两组分别采集了 78 和 140 次滚轮操作，其中 32 和 56 次可以单独配对弹窗。以上计时不含屏幕刷新，也不代表扬声器延迟。[查看测试方法、音频延迟和 CPU 数据](docs/PERFORMANCE.md)
+内部等待只涵盖从虚拟设备写入到转发回调取走样本的时间。首次 HDMI 启动到首次回调约 131 毫秒。扬声器实际出声时间还受播放器、系统调度和显示器影响。[测试方法、适用边界和历史对照](docs/PERFORMANCE.md)
 
 ## 开发者指南
 
@@ -116,7 +110,7 @@ cd DisplayVolumeLab
 ./build.sh
 ```
 
-上述命令构建 GitHub 上的默认分支。手头已有 0.7.0 本地源码时，直接在该目录运行 `./build.sh`。需要完整版 Xcode，离线测试无需签名，不安装驱动，也不播放声音。[从源码安装](docs/SETUP.md#从源码安装)另需开发签名。
+需要完整版 Xcode。上述命令构建默认分支并运行离线测试，无需签名，不安装驱动，也不播放声音。要复现当前稳定版，构建前先运行 `git switch --detach v0.7.0`。[从源码安装](docs/SETUP.md#从源码安装)另需开发签名。
 
 [架构与贡献指南](CONTRIBUTING.md) · [驱动](Sources/Driver/) · [转发服务](Sources/Relay/) · [设置应用](Sources/Settings/) · [测试](Tests/) · [反馈问题](https://github.com/Anna-Komnene/DisplayVolumeLab/issues)
 

@@ -4,7 +4,7 @@
 
 [返回首页](../README.md) · [English](README.en.md) · [开发指南](../CONTRIBUTING.md)
 
-**公开安装包为 0.6.2。** 请按[安装正式版](#安装正式版)操作。本文的新界面、自动保护和应用菜单中的更新与卸载功能对应尚未发布的 **0.7.0 本地开发版**。
+**当前稳定版 0.7.0**　[下载 Apple 芯片版安装包](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg) · [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [版本说明](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.7.0)
 
 ## 先确认是否适合
 
@@ -15,28 +15,32 @@
 
 ## 安装正式版
 
-1. 从 [0.6.2 发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.6.2) 下载 [DisplayVolumeLab-0.6.2-arm64.pkg](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.6.2/DisplayVolumeLab-0.6.2-arm64.pkg)。只需这一个文件，无需 Xcode 或开发者账号。
-2. 暂停播放、记下当前输出，退出旧版设置应用。双击安装包，按系统提示进行管理员验证。升级会替换同路径的组件，可能短暂中断声音。
-3. 保存工作并手动重启 Mac。连接显示器，在「应用程序」打开「显示器音量」。选好目标并调低硬件音量后，点「启用显示器音量」。如果只想保存预设，点「仅保存」。
-4. 0.6.2 的设置窗口使用简体中文。启用后可点「检查音量键」验证音量变化。在「高级设置」里调整启动方式和缓冲。暂停播放后按 ⌘S 保存。
+0.7.0 正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。安装无需 Xcode 或开发者账号。
 
-可在安装器右上角查看签名。也可以在下载目录运行 `shasum -a 256 DisplayVolumeLab-0.6.2-arm64.pkg`，对照发布页的 SHA-256。签名或校验和不符时，请停止安装并重新从发布页下载。
+1. 下载 [DisplayVolumeLab-0.7.0-arm64.pkg](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)。可在安装器中查看签名。若要核对文件完整性，请按下方步骤校验。
+2. 暂停播放、保存工作并退出旧版设置应用。双击安装包，按 macOS 提示进行管理员验证。升级会替换同路径的组件，可能短暂中断声音。
+3. 安装完成后**手动重启 Mac**，再按[首次打开](#首次打开)启用音量键。
 
-## 从源码安装
+<details>
+<summary><b>如何核对下载文件？</b></summary>
 
-以下命令在本地 **0.7.0 源码目录** 中运行。准备完整版 Xcode，完成首次启动设置。如果只想编译并运行离线测试，执行 `./build.sh` 即可，无需开发签名或连接显示器。
+将 [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) 与安装包放在同一目录，保留原文件名。在该目录打开终端并运行下列命令。
 
-1. 运行 `./Setup.command --check` 检查本机开发签名。若有多个身份，请在本机用 `DVL_IDENTITY` 指定 Apple Development 身份。切勿在反馈中粘贴身份信息。
-2. 以普通用户身份运行 `./Setup.command`。它会编译组件、运行离线测试、签名、检查驱动能否载入，最后打开 macOS 安装器。如果只需要生成本机安装包，运行 `./Setup.command --package-only`。
-3. 通过系统安装器完成管理员验证。安装后保存工作并手动重启，再按[首次打开](#首次打开)启用。开发构建未经公证，请保留 Gatekeeper 和系统完整性保护。
+```sh
+shasum -a 256 -c DisplayVolumeLab-0.7.0-arm64.pkg.sha256
+pkgutil --check-signature DisplayVolumeLab-0.7.0-arm64.pkg
+```
+
+校验结果应为 `OK`，签名信息应包含受信任的 Developer ID Installer 证书。如果校验失败或签名异常，请停止安装，从[正式发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.7.0)重新下载。请保留 macOS 安全保护。
+</details>
 
 ## 升级与安装位置
 
-**手动检查更新。** 在 0.7.0 的 macOS 菜单栏中，打开应用菜单并点「检查更新…」。只有点击检查时，应用才会请求 GitHub 的公开发布信息，再在本机比较版本号。若有更新，可点「打开发布页」自行下载。应用不会后台轮询、自动下载安装包或自动替换驱动。「暂无更新」只说明没有版本号更高的正式版。
+**手动检查更新。** 打开「显示器音量」，在屏幕顶部的应用菜单中点「检查更新…」。只有点击检查时，应用才会请求 GitHub 的公开发布信息，并在本机比较版本号。若有更新，可点「打开发布页」自行下载。应用不会在后台检查更新、自动下载安装包或替换驱动。
 
 **升级前先暂停播放并退出应用。** 驱动、转发服务、接管工具和设置应用需要成套更新。安装后重启，避免新版应用连接旧版服务。0.7.0 会沿用已保存的预设，重新检查每台显示器是否需要软件音量。即使旧预设曾关闭耳机保护，自动切换也会保留耳机输出。
 
-新版预设存放在下表最后一项的 `State/profiles-v1` 中。首次读取 0.5.x 的旧配置时，会沿用目标、缓冲和自动切换偏好，保留旧版 `State/target` 供回退使用。
+显示器预设存放在 `/Library/Application Support/DisplayVolumeLab/State/profiles-v1`。
 
 | 组件 | 用途 |
 | --- | --- |
@@ -48,14 +52,15 @@
 
 ## 首次打开
 
-以下操作适用于 **0.7.0 本地版**。设置窗口支持简体中文和英文。
+设置窗口支持简体中文和英文。
 
 <p align="center"><img src="assets/first-run.png" width="372" alt="首次打开，确认目标后启用音量键"></p>
 
 1. 打开「应用程序 → 显示器音量」。首次使用且只有一台符合条件的显示器时，应用会预选它。多台可选时点显示器名称选择。选择本身不会切换输出。
 2. 暂停播放，用遥控器调低显示器音量，点 **启用音量键**。应用会保存该屏的设置，并把 Mac 的声音切到 **Display Volume Lab**。正在使用耳机等外接设备时，按钮显示「切换到」和目标名称。想继续用耳机就不要切换。
 3. 点右上角齿轮（⌘,），点 **检查音量键**。在约 15 秒内按音量减小键或静音键，看到「检测到音量变化」即表示系统音量或静音状态发生了变化。检查本身不播放声音。取消静音后，用常用播放器确认声音来自目标屏幕。
-4. 点右上角对勾或按 Esc 返回。设置保存后可以退出应用，驱动和服务会继续工作。
+
+点右上角对勾或按 Esc 返回。设置保存后可以退出应用，驱动和服务会继续工作。
 
 <p align="center"><img src="assets/volume-check.png" width="372" alt="启用后可一键切回 Mac 扬声器，示例数据"></p>
 
@@ -87,7 +92,7 @@
 
 - **关闭时使用智能保活（默认）。** 切换到虚拟输出时会尝试提前唤醒约 3 秒。播放结束后按使用情况保留约 0.8～15 秒，再释放设备。之后首次播放仍可能需要等待 HDMI 唤醒。
 - **开启后持续预热。** 虚拟设备为默认输出时，物理输出保持就绪。这样适合间隔较长的提示音，也会增加待机功耗。切到其他默认输出且没有播放时会释放。
-- 播放器持续发送静音也算播放。若准备回退到 0.6.0 或 0.6.1，请先为每台屏幕关闭「超低延迟」并保存，或恢复对应版本的配置备份。
+- 播放器持续发送静音也算播放。部分应用暂停画面后仍会占用音频输出。
 
 ## 使用与排障
 
@@ -107,13 +112,7 @@
 
 **滚轮响应慢。** 可运行下方的 `./measure05 report`，确认版本与安装包一致，主输出编号与虚拟输出编号相同。主音量应等于较大一侧的声道音量。
 
-**升级后系统音频持续高占用。** 如果曾安装早期的 `MiMonitorVolume.driver` 0.2，请检查它是否与 `DisplayVolumeLab.driver` 同时加载。先切回内置扬声器，保留备份，避免同时加载两个版本。请勿移除其他音频插件。
-
-## 本地构建的隐私
-
-`./Setup.command --package-only` 生成的是本机测试包。内部组件的开发证书可能包含姓名、邮箱、团队和开发者标识，安装归档元数据也可能带有本机用户名。不要把这类构建附在 Issue、公开仓库或 Release 中。不要将开发证书、私钥或公证凭据随软件分发。
-
-公开分发需要单独准备 [Developer ID 应用与安装器签名](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)，完成 [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) 并验证最终下载包。对外发布前请实际检查证书和归档内的身份信息。
+**升级后系统音频持续高占用。** 检查是否同时加载了其他版本的驱动。先切回内置扬声器，保留备份，避免重复加载。请勿移除其他音频插件。
 
 ## 本机检查
 
@@ -128,21 +127,22 @@ cd "/Library/Application Support/DisplayVolumeLab"
 
 ## 卸载
 
-### 0.7.0 本地版
-
 1. 停止播放。在「系统设置 → 声音」中，将**声音输出和提示音**都切换到其他设备。退出仍占用虚拟输出的播放器，等待音频释放。
 2. 打开「显示器音量」，从屏幕顶部的应用菜单选择 **卸载显示器音量…**。确认「卸载」，按系统提示进行管理员授权。此操作影响本机所有用户。
 3. 卸载会保留 `/Library/Application Support/DisplayVolumeLab/State` 中的配置，并将应用、驱动、启动项和服务工具移到同级的 `Uninstalled.*` 备份目录。看到「已卸载」后保存工作，**手动重启 Mac**，让系统卸载仍在内存中的驱动。
 
 若提示「请先切换输出」，请再次检查提示音与当前播放应用。若提示「未能完成卸载」，请检查管理员权限和安装路径。组件不完整时可重新安装同一版本再试。单独把应用移到废纸篓会留下驱动和服务。
 
-### 0.6.2 公开版
+## 从源码安装
 
-此版本需要手动卸载。先停播，把声音和提示音切到其他设备，等待缓冲恢复并退出设置应用。如有其他用户登录，请先让他们退出会话。管理员可在终端中注销当前用户的接管工具和系统服务。
+开发者可安装完整版 Xcode，完成首次启动设置后，在仓库根目录执行以下命令。如果只想编译并运行离线测试，执行 `./build.sh` 即可，无需开发签名或连接显示器。
 
-```sh
-launchctl bootout "gui/$(id -u)/local.displayvolumelab.Route"
-sudo launchctl bootout system/local.displayvolumelab.Relay
-```
+1. 运行 `./Setup.command --check` 检查本机开发签名。若有多个身份，请在本机用 `DVL_IDENTITY` 指定 Apple Development 身份。切勿在反馈中粘贴身份信息。
+2. 以普通用户身份运行 `./Setup.command`。它会编译组件、运行离线测试、签名、检查驱动能否载入，最后打开 macOS 安装器。如果只需要生成本机安装包，运行 `./Setup.command --package-only`。
+3. 通过系统安装器完成管理员验证。安装后保存工作并手动重启，再按[首次打开](#首次打开)启用。开发构建未经公证，请保留 Gatekeeper 和系统完整性保护。
 
-注销启动项不会删除文件。将[安装位置表](#升级与安装位置)中列出的五个项目移至本机备份目录，保留其中的 `State` 配置，完成后重启。请勿移动或删除整个 HAL、LaunchAgents 或 LaunchDaemons 目录。
+## 开发构建与隐私
+
+`./Setup.command --package-only` 生成的是本机测试包。内部组件的开发证书可能包含姓名、邮箱、团队和开发者标识，安装归档元数据也可能带有本机用户名。不要把这类构建附在 Issue、公开仓库或 Release 中。不要将开发证书、私钥或公证凭据随软件分发。
+
+公开分发需要单独准备 [Developer ID 应用与安装器签名](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)，完成 [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) 并验证最终下载包。对外发布前请实际检查证书和归档内的身份信息。

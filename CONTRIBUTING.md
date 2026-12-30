@@ -2,6 +2,8 @@
 
 [项目首页](README.md) · [English overview](docs/README.en.md) · [安装与排障](docs/SETUP.md) · [性能测量](docs/PERFORMANCE.md)
 
+只想使用音量键，请[下载 0.7.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
+
 在装有完整版 Xcode 的 Apple Silicon Mac 上运行 `./build.sh`。第一行打印临时构建目录。构建会运行 C++ 和 Swift 离线测试，生成可检查的驱动、设置应用和服务目录。无需开发签名、管理员权限或外接屏幕。
 
 ## 音频如何流动
@@ -38,7 +40,7 @@ flowchart LR
 
 ## 修改设备选择和接管逻辑
 
-0.7.0 本地版只接管系统无法调音量的显示器。应用可以记住多台显示器，每次向一台转发声音。调试时请分别核对以下环节。
+Display Volume Lab 只接管已确认无法用系统调节音量的显示器。应用可以记住多台显示器，每次向一台转发声音。调试时请分别核对以下环节。
 
 1. **只读检测音量支持。** 在控制线程调用 `mi::volumeSupport`。检测系统主音量、虚拟主音量、各声道和输出音量控件的可写性。只有 `fixed` 可以继续，`native` 与 `unknown` 都应跳过。只读音量、静音或平衡控件不能证明音量可调。测试用模拟属性，避免向真实设备试写音量。
 2. **转发服务选择物理设备。** 先在完整设备列表里确认身份唯一，再检查音量能力与格式。当前屏幕仍可用时，插入另一台屏幕不会替换它。首选屏不可用时，只有唯一符合条件的自动候选屏幕可以接替。显示器音量、静音、声道平衡、音量上限、启动方式、缓冲和接入策略保存在本机共享预设中。
