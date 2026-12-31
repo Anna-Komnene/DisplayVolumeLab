@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 #pragma once
 #include "Channel.h"
+#include "AudioLimits.h"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreAudio/HostTime.h>
 #if defined(__aarch64__)
@@ -13,7 +14,9 @@ namespace receiver {
 using link04::Channel;
 inline Channel *shared = nullptr; // replaced only after synchronous teardown of the physical I/O proc.
 constexpr UInt32 kRingCapacityFrames = link04::capacity, kMaxQueuedFrames = link04::limit,
-                 kMaxDeviceBlock = 2048, kBytesPerFrame = 8;
+                 kMaxDeviceBlock = mi::maxOutputFrames, kBytesPerFrame = 8;
+// Local to the receiver, cleared only after the old callback has stopped.
+inline std::atomic<bool> invalidOutput{false};
 inline std::atomic<UInt64> gDrainDeadline{1}, gRelayEpoch{0};
 inline std::atomic<bool> gWarmStart{false};
 // On some HDMI sinks the first callbacks arrive in a burst, well before
@@ -59,6 +62,7 @@ inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance
 #undef gCompressed
 #undef gStretched
 inline void reset() {
+    invalidOutput.store(false, std::memory_order_relaxed);
     gStartupUntil.store(0, std::memory_order_relaxed);
     ++gRelayEpoch;
     gWarmStart = false;
@@ -90,21 +94,40 @@ inline float peakMagnitude(const float *p, unsigned length) {
         peak = std::max(peak, std::abs(p[i]));
     return peak;
 }
+inline UInt32 stereoFrames(const AudioBufferList *out) {
+    if (!out || !out->mNumberBuffers)
+        return 0;
+    const auto &first = out->mBuffers[0];
+    if (!first.mData)
+        return 0;
+    if (out->mNumberBuffers == 1 && first.mNumberChannels == 2 && first.mDataByteSize % kBytesPerFrame == 0)
+        return first.mDataByteSize / kBytesPerFrame;
+    if (out->mNumberBuffers == 2 && first.mNumberChannels == 1 && first.mDataByteSize % sizeof(float) == 0) {
+        const auto &second = out->mBuffers[1];
+        if (second.mNumberChannels == 1 && second.mData && second.mDataByteSize == first.mDataByteSize)
+            return first.mDataByteSize / sizeof(float);
+    }
+    return 0;
+}
 inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *, const AudioTimeStamp *,
                        AudioBufferList *out, const AudioTimeStamp *future, void *) {
     auto now = AudioGetCurrentHostTime();
-    lastCallback.store(now, std::memory_order_relaxed);
-    if (!out || !out->mNumberBuffers)
-        return noErr;
-    auto &b = out->mBuffers[0];
-    UInt32 n = b.mNumberChannels ? b.mDataByteSize / sizeof(float) / b.mNumberChannels : 0;
+    const UInt32 n = stereoFrames(out);
     auto *s = shared;
-    if (!s || !n || n > kMaxDeviceBlock) {
-        for (UInt32 i = 0; i < out->mNumberBuffers; ++i)
+    if (!s || !n || n > kMaxDeviceBlock || invalidOutput.load(std::memory_order_relaxed)) {
+        for (UInt32 i = 0; out && i < out->mNumberBuffers; ++i)
             if (out->mBuffers[i].mData)
                 std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
+        if (s && !invalidOutput.load(std::memory_order_relaxed)) {
+            s->actual = n;
+            s->peakOut = 0.f;
+            s->wait = s->lead = -1;
+            s->error = kAudioDeviceUnsupportedFormatError;
+            invalidOutput.store(true, std::memory_order_release);
+        }
         return noErr;
     }
+    lastCallback.store(now, std::memory_order_relaxed);
     if (!s->actual.load(std::memory_order_relaxed)) {
         const auto started = s->startTime.load();
         s->callbackUS = started && now > started ? UInt32(AudioConvertHostTimeToNanos(now - started) / 1000) : 0;

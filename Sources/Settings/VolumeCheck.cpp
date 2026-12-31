@@ -11,7 +11,8 @@ bool DVLFixedDisplay(uint32_t device) {
     return device && mi::read(device, kAudioDevicePropertyTransportType, transport) &&
            mi::allowedTransport(transport, mi::Transport::Either) &&
            mi::read(device, kAudioDevicePropertyNominalSampleRate, rate) && std::abs(rate - 48000.) < 1. &&
-           mi::supportsStereo(device) && mi::volumeSupport(device) == mi::VolumeSupport::fixed;
+           mi::supportsStereo(device) && mi::supportedBuffer(device) &&
+           mi::volumeSupport(device) == mi::VolumeSupport::fixed;
 }
 
 bool DVLProtectedOutput(uint32_t device) {

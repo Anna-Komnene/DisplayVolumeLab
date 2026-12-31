@@ -5,13 +5,11 @@
 #include <notify.h>
 #include "Recovery.h"
 #include "Standby.h"
-#include "Profiles.h"
+#include "ProfileStore.h"
 #include "NativeVolume.h"
-#include <cerrno>
 #include <dispatch/dispatch.h>
 #include <sys/stat.h>
 #include <signal.h>
-#include <fcntl.h>
 #include <unistd.h>
 #include <pwd.h>
 #include <string>
@@ -19,7 +17,7 @@
 namespace {
 using namespace link04;
 using receiver::shared;
-constexpr char prefs[] = "/Library/Application Support/DisplayVolumeLab/State/target";
+setup::ProfileStore store{"/Library/Application Support/DisplayVolumeLab/State"};
 using setup::Preference;
 AudioDeviceID justSaved = 0;
 Preference config;
@@ -30,7 +28,7 @@ UInt64 generationID = 0, retainProfile = 0;
 bool withdrawing = false;
 bool gainsPending = false, gainsDirty = false, writeError = false, awaitingProfile = false;
 bool tuneFailed = false;
-constexpr char profilesPath[] = "/Library/Application Support/DisplayVolumeLab/State/profiles-v1";
+constexpr int restoreBufferError = -4004;
 dispatch_queue_t control;
 xpc_connection_t source = nullptr;
 size_t mapped = 0;
@@ -69,53 +67,35 @@ void arm(bool value, unsigned period = 100) {
 }
 UInt64 now() { return AudioGetCurrentHostTime(); }
 UInt64 ms(UInt64 n) { return AudioConvertNanosToHostTime(n * 1000000ULL); }
-void load() {
-    arc4random_buf(session.data(), session.size());
-    // Leave the old target file untouched for rollback. Never fall back to an
-    // old display if a newer database is malformed or unreadable.
-    int fd = open(profilesPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    bool legacy = fd < 0 && errno == ENOENT;
-    if (legacy)
-        fd = open(prefs, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) {
-        writeError = errno != ENOENT;
+void loadProfiles() {
+    auto loaded = store.load();
+    if (!loaded)
         return;
-    }
-    struct stat info{};
-    std::vector<unsigned char> data;
-    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 &&
-        size_t(info.st_size) <= setup::maxFileBytes) {
-        data.resize(info.st_size);
-        if (read(fd, data.data(), data.size()) != ssize_t(data.size()))
-            data.clear();
-    }
-    close(fd);
-    profiles = legacy ? setup::Profiles::migrate(setup::decode(data)) :
-                        setup::Profiles::parse(data).value_or(setup::Profiles{});
-    if (profiles.entries.empty())
-        writeError = true;
-    else
-        config = profiles.entries.front().binding;
+    profiles = std::move(*loaded);
+    config = profiles.entries.empty() ? Preference{} : profiles.entries.front().binding;
 }
-bool save(const setup::Profiles &store, bool checkIdle = false) {
-    auto data = store.encode();
-    if (data.empty())
-        return false;
-    char path[] = "/Library/Application Support/DisplayVolumeLab/State/settings.XXXXXX";
-    int fd = mkstemp(path);
-    if (fd < 0)
-        return false;
-    const bool ok = write(fd, data.data(), data.size()) == ssize_t(data.size()) && fsync(fd) == 0;
-    if (close(fd) == 0 && ok && (!checkIdle || !shared || !shared->running) &&
-        rename(path, profilesPath) == 0)
-        return true;
-    unlink(path);
-    return false;
+bool save(const setup::Profiles &values, bool checkIdle = false) {
+    return store.save(values, [checkIdle] { return !checkIdle || !shared || !shared->running; });
+}
+int playbackError() {
+    const int code = target && shared ? shared->error.load() : 0;
+    return code == restoreBufferError ? 0 : code;
+}
+// Errors and recoveries need not produce any HAL device-list change. Only
+// notify on transitions, on the control queue, never from the audio callback.
+void reportHealth() {
+    static unsigned previous = 0;
+    const unsigned current = (playbackError() ? 1u : 0u) | (writeError ? 2u : 0u);
+    if (current != previous) {
+        previous = current;
+        notify_post("local.displayvolumelab.health");
+    }
 }
 void flushGain() {
     if (gainsDirty) {
         writeError = !save(profiles);
         gainsDirty = writeError;
+        reportHealth();
     }
 }
 void captureGain() {
@@ -200,8 +180,7 @@ OSStatus routeChanged(AudioObjectID, UInt32, const AudioObjectPropertyAddress *,
 bool suitable(AudioDeviceID id) {
     UInt32 alive = 0;
     Float64 rate = 0;
-    auto n = frames(id);
-    return id && n && n <= 2048 && mi::read(id, kAudioDevicePropertyDeviceIsAlive, alive) && alive &&
+    return id && mi::supportedBuffer(id) && mi::read(id, kAudioDevicePropertyDeviceIsAlive, alive) && alive &&
            mi::read(id, kAudioDevicePropertyNominalSampleRate, rate) && std::abs(rate - 48000.) < 1. &&
            mi::supportsStereo(id) && mi::volumeSupport(id) == mi::VolumeSupport::fixed;
 }
@@ -257,7 +236,7 @@ struct Lease {
                 usleep(10000);
             }
             if (frames(id) == held && shared)
-                shared->error = -4004;
+                shared->error = restoreBufferError;
         }
         *this = {};
     }
@@ -378,6 +357,7 @@ void observeDevice(AudioDeviceID id) {
             continue;
         listen(d, kAudioDevicePropertyDeviceIsAlive, d == id, change);
         listen(d, kAudioDevicePropertyNominalSampleRate, d == id, change);
+        listen(d, kAudioDevicePropertyBufferFrameSize, d == id, change);
         listen(d, kAudioObjectPropertyControlList, d == id, change);
         for (auto selector : std::array<UInt32, 4>{kAudioDevicePropertyStreams, kAudioDevicePropertyStreamConfiguration,
                               kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyControlList})
@@ -536,6 +516,8 @@ void scan() {
         activeProfile = selected;
         config = chosen;
         target = found;
+        if (shared && found)
+            shared->error = 0;
         fallback = tuneFailed = false;
         routeUntil = parkToken = 0;
         newGeneration(true);
@@ -655,12 +637,23 @@ void start() {
     if (!paceDevice)
         manageMixer(true);
 }
-void tick() {
+void updatePlayback() {
     if (!shared)
         return;
 
     if (!target || !profileReady())
         return;
+    // A callback can report a changed layout before HAL delivers a property
+    // notification. Only the control queue may stop or reopen the endpoint.
+    if (proc && receiver::invalidOutput.load(std::memory_order_acquire)) {
+        halt();
+        scan();
+        if (target) {
+            retryAt = now() + ms(1500);
+            arm(true);
+        }
+        return;
+    }
     auto t = now();
     const auto millis = t / ms(1);
     if (shared->running.load()) {
@@ -762,6 +755,10 @@ void tick() {
         }
     }
 }
+void tick() {
+    updatePlayback();
+    reportHealth();
+}
 bool consoleUser(xpc_connection_t peer) {
     struct stat st{};
     return stat("/dev/console", &st) == 0 && st.st_uid >= 500 && xpc_connection_get_euid(peer) == st.st_uid;
@@ -784,6 +781,8 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
     const char *error = nullptr;
     if (!consoleUser(peer))
         error = "仅允许当前登录用户更改输出设置。";
+    else if (apply && !store.writable())
+        error = "无法读取已保存的设置。原文件已保留，请重新检测。";
     else if (apply) {
         auto modeField = xpc_dictionary_get_value(msg, "mode");
         auto autoField = xpc_dictionary_get_value(msg, "autoSwitch");
@@ -845,10 +844,13 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             if (!error) {
                 bool changedDisplay = !target || std::strcmp(config.uid, p.binding.uid);
                 halt();
+                if (changedDisplay && shared)
+                    shared->error = 0;
                 profiles = std::move(next);
                 config = p.binding;
                 activeProfile = 0;
                 gainsDirty = writeError = false;
+                reportHealth();
                 routeUntil = parkToken = 0;
                 justSaved = id;
                 manualPark = fallback = tuneFailed = false;
@@ -860,8 +862,15 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
             }
         }
     }
-    if (!error && !apply)
+    if (!error && !apply) {
+        // A read-only refresh may recover from temporary I/O failures. Never
+        // let a stale apply request turn an unreadable database into first use.
+        if (!store.writable())
+            loadProfiles();
+        else if (writeError)
+            flushGain();
         scan();
+    }
     if (!error && !shared) {
         expireIfDetached();
         // Both an unconfigured driver and a disconnected display can leave
@@ -875,6 +884,9 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
         xpc_dictionary_set_uint64(reply, "id", target);
         xpc_dictionary_set_uint64(reply, "mode", config.mode);
         xpc_dictionary_set_bool(reply, "nativeGuard", true);
+        xpc_dictionary_set_bool(reply, "preferencesUnavailable", !store.writable());
+        xpc_dictionary_set_bool(reply, "volumeSaveFailed", writeError);
+        xpc_dictionary_set_int64(reply, "outputError", playbackError());
         xpc_dictionary_set_bool(reply, "ultra", ultra());
         xpc_dictionary_set_bool(reply, "configured", config.configured());
         xpc_dictionary_set_bool(reply, "autoSwitch", config.autoSwitch != 0);
@@ -900,10 +912,12 @@ void settings(xpc_connection_t peer, xpc_object_t msg, bool apply, bool byKey) {
         if (config.configured() && monitored)
             setup::describe(reply, config.uid);
         char state[320];
-        if (writeError)
+        if (!store.writable())
+            snprintf(state, sizeof(state), "无法读取已保存的设置。原文件已保留，请重新检测。");
+        else if (writeError)
             snprintf(state, sizeof(state), "本地偏好读写失败，请检查权限并重新保存设置。");
         else if (!config.configured())
-            snprintf(state, sizeof(state), "请启用显示器音量键。");
+            snprintf(state, sizeof(state), "请为显示器启用系统音量调节。");
         else if (!monitored)
             snprintf(state, sizeof(state), "已保存的显示器未连接，接入后请刷新。");
         else if (!target && mi::volumeSupport(monitored) == mi::VolumeSupport::native)
@@ -1066,7 +1080,8 @@ int main() {
     halUser = account->pw_uid;
     if (geteuid() != halUser)
         return 3;
-    load();
+    arc4random_buf(session.data(), session.size());
+    loadProfiles();
     control = dispatch_queue_create("local.displayvolumelab.Control", DISPATCH_QUEUE_SERIAL);
     auto listener =
         xpc_connection_create_mach_service(link04::service, control, XPC_CONNECTION_MACH_SERVICE_LISTENER);

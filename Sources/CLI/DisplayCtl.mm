@@ -2,7 +2,7 @@
 // One-shot, unprivileged GUI client. Never changes the system output. The
 // relay validates the caller and resolves the Core Audio ID independently.
 #import <Foundation/Foundation.h>
-#include "Profiles.h"
+#include "WindowIdentity.h"
 #include "NativeVolume.h"
 #include <charconv>
 #include <cstdio>
@@ -27,12 +27,12 @@ NSString *incompatibility(const mi::Candidate &display, std::span<const mi::Cand
         return @"无法读取设备标识，请重新连接显示器。";
     if (!setup::unique(devices, [&](std::string_view uid) { return uid == display.uid; }))
         return @"多个输出具有相同的设备标识，请只保留目标显示器后刷新。";
-    UInt32 alive = 0, frames = 0;
+    UInt32 alive = 0;
     Float64 rate = 0;
     if (!mi::read(display.id, kAudioDevicePropertyDeviceIsAlive, alive) || !alive)
         return @"显示器音频未就绪，请检查连接后刷新。";
     if (support == mi::VolumeSupport::native)
-        return @"这台显示器支持系统音量，可直接用键盘调节。";
+        return @"macOS 已支持这台显示器的音量调节。";
     if (support != mi::VolumeSupport::fixed)
         return @"暂时无法确认显示器的音量功能，请稍后重试。";
     if (!mi::read(display.id, kAudioDevicePropertyNominalSampleRate, rate) || !std::isfinite(rate) ||
@@ -40,8 +40,8 @@ NSString *incompatibility(const mi::Candidate &display, std::span<const mi::Cand
         return @"请在「音频 MIDI 设置」中将输出采样率调至 48,000 Hz。";
     if (!mi::supportsStereo(display.id))
         return @"请在「音频 MIDI 设置」中选择双声道输出。仅支持单流双声道浮点格式。";
-    if (!mi::read(display.id, kAudioDevicePropertyBufferFrameSize, frames) || !frames || frames > 2048)
-        return @"设备缓冲不可用或超过 2048 帧。请检查音频应用的缓冲设置。";
+    if (!mi::supportedBuffer(display.id))
+        return @"请退出正在使用这台显示器的音频应用，再重新检测。";
     return @"";
 }
 
@@ -113,12 +113,13 @@ xpc_object_t send(const mi::Candidate *target, UInt32 mode, bool standby, int au
     return response;
 }
 
-int list(xpc_object_t response) {
+int list(xpc_object_t response, std::optional<setup::Challenge> window) {
     setup::Challenge salt;
     auto saved = xpc_dictionary_get_array(response, "profiles");
     if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured") ||
         !xpc_dictionary_get_bool(response, "nativeGuard"))
         return fail(@"转发服务版本过旧，请完整安装 0.7.0 或更新版本，重启 Mac 后刷新。");
+    const setup::WindowIdentity identity(salt, window);
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
     const auto mode = xpc_dictionary_get_uint64(response, "mode");
@@ -130,12 +131,13 @@ int list(xpc_object_t response) {
         NSString *name = [[NSString alloc] initWithBytes:device.name.data()
                                                   length:device.name.size()
                                                 encoding:NSUTF8StringEncoding];
-        const auto key = setup::deviceKey(device.uid, salt);
+        const auto key = identity.selectionKey(device.uid);
+        const auto presetKey = identity.presetKey(device.uid);
         xpc_object_t preset = nullptr;
         for (size_t i = 0; i < xpc_array_get_count(saved); ++i) {
             auto entry = xpc_array_get_dictionary(saved, i);
             const char *savedKey = entry ? xpc_dictionary_get_string(entry, "key") : nullptr;
-            if (savedKey && key == savedKey) {
+            if (savedKey && presetKey == savedKey) {
                 preset = entry;
                 break;
             }
@@ -170,13 +172,16 @@ int list(xpc_object_t response) {
     }
     NSDictionary *snapshot = @{
         @"devices" : choices,
-        @"challenge" : [NSString stringWithUTF8String:setup::hex(salt).c_str()],
+        @"challenge" : [NSString stringWithUTF8String:setup::hex(identity.window).c_str()],
         @"relayID" : @(xpc_dictionary_get_uint64(response, "id")),
         @"mode" : @(mode),
         @"configured" : @(xpc_dictionary_get_bool(response, "configured")),
         @"autoSwitch" : @(xpc_dictionary_get_bool(response, "autoSwitch")),
         @"driverReady" : @(xpc_dictionary_get_bool(response, "driverReady")),
         @"playing" : @(xpc_dictionary_get_bool(response, "playing")),
+        @"preferencesUnavailable" : @(xpc_dictionary_get_bool(response, "preferencesUnavailable")),
+        @"volumeSaveFailed" : @(xpc_dictionary_get_bool(response, "volumeSaveFailed")),
+        @"outputError" : @(xpc_dictionary_get_int64(response, "outputError")),
         @"status" : textField(response, "status", @"音频转发服务已连接")
     };
     auto data = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
@@ -188,6 +193,14 @@ int list(xpc_object_t response) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        // CLI callers without --window retain the original session-scoped keys.
+        std::optional<setup::Challenge> window;
+        if (argc >= 2 && !std::strcmp(argv[1], "--window")) {
+            if (argc < 4 || !(window = setup::WindowIdentity::parse(argv[2])))
+                return fail(@"窗口标识无效，请重新打开应用。", 64);
+            argc -= 2;
+            argv += 2;
+        }
         if (argc == 2 && !strcmp(argv[1], "wake")) {
             return notify_post("local.displayvolumelab.wake") == NOTIFY_STATUS_OK ? 0 : 1;
         }
@@ -227,9 +240,7 @@ int main(int argc, const char **argv) {
             }
             auto devices = mi::displayDevices(true);
             if (byKey) {
-                target = setup::unique(devices, [&](std::string_view uid) {
-                    return setup::deviceKey(uid, opts.session) == argv[2];
-                });
+                target = setup::WindowIdentity(opts.session, window).resolveSelection(devices, argv[2]);
             }
             for (const auto &device : devices)
                 if (device.id == target) {
@@ -247,11 +258,11 @@ int main(int argc, const char **argv) {
         if (!reply)
             return fail(@"音频转发服务响应超时，请刷新后确认当前设置。");
         if (xpc_get_type(reply) != XPC_TYPE_DICTIONARY)
-            return fail(@"无法连接音频转发服务。请确认已完整安装 Display Volume Lab。");
+            return fail(@"无法连接音频转发服务。请确认已完整安装 Display Volume。");
         if (standby && !xpc_dictionary_get_bool(reply, "ok"))
             return fail(@"请先切换到其他音频输出，等待播放完全停止。");
         if (!xpc_dictionary_get_bool(reply, "ok"))
             return fail(textField(reply, "error", @"服务拒绝了请求，请检查音频服务状态和当前登录用户。"));
-        return query ? list(reply) : 0;
+        return query ? list(reply, window) : 0;
     }
 }

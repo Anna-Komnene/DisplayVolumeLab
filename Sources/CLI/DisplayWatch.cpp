@@ -100,7 +100,7 @@ Pair online() {
         return {};
     auto binding = setup::currentTarget(target);
     if (!binding.local || binding.local == v || !compatible(binding.local) || !compatible(v) ||
-        mi::volumeSupport(binding.local) != mi::VolumeSupport::fixed)
+        !mi::supportedBuffer(binding.local) || mi::volumeSupport(binding.local) != mi::VolumeSupport::fixed)
         return {};
     return {v, binding.local, binding.remote, epoch};
 }

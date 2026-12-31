@@ -79,6 +79,9 @@ void StoreFrames(const Float32 *input, UInt32 frames) {
 
 #endif
 #include "Timing.h"
+// A stretch must finish before the right filter wing reaches the end
+// of published input, even at the smallest negotiated device quantum.
+static_assert(mi::minOutputFrames > timing::radius);
 
 UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     if (!output || !frames)
@@ -102,8 +105,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     const UInt32 writeBlock = gWriteBlock.load(std::memory_order_relaxed);
     const UInt64 last = gLastWriteTicks.load(std::memory_order_relaxed), now = AudioGetCurrentHostTime();
     const bool realtime = running && writeBlock > 0;
-    const bool normal = realtime && frames >= 64 && frames <= kMaxDeviceBlock && writeBlock >= 64 &&
-                        writeBlock <= kMaxDeviceBlock;
+    const bool normal = realtime && mi::supportedOutputFrames(frames) && mi::supportedOutputFrames(writeBlock);
 #ifdef DVL_RECEIVER
     // StopIO and StartIO may happen between two HDMI callbacks. Honor the
     // exact last write of the old session, including a partial final block.
@@ -179,13 +181,16 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         // Near simultaneous callbacks keep a safety block; adapt after starvation.
         const int lead = int(available - frames) + int(age);
         gPhaseFrames.store(lead, std::memory_order_relaxed);
-        const int safe = protectedMode ? int(writeBlock) : 0;
-        const int base = std::max(0, int(writeBlock) - int(frames));
+        const int width = int(writeBlock);
+        const int quantum = int(frames);
+        const int safe = protectedMode ? width : 0;
+        // For non-integral block ratios the age at the read can visit any
+        // part of a write period. Budget that full period against the lead.
+        const bool mixed = width != quantum && std::max(width, quantum) % std::min(width, quantum) != 0;
+        const int base = mixed ? width : std::max(0, width - quantum);
         const int spare = base + safe;
         // Measure jitter from the *predicted* next phase, subtracting our own
         // overlap correction. A wrap in callback ordering is not clock drift.
-        const int width = int(writeBlock);
-        const int quantum = int(frames);
         const int delta = gSink.previousPhase < 0 ? 0 : std::abs(lead - gSink.previousPhase);
         // A brief run of punctual callbacks need not mean jitter has gone.
         // Decay the last 64 frames of the envelope at one frame per four
@@ -198,9 +203,13 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         // If the writer is larger, one write serves multiple HDMI callbacks.
         if (priming && !protectedMode && width == quantum)
             margin = std::max(margin, width / 3);
-        int reserved = writeBlock <= frames
-                           ? (age < UInt32(margin) ? width : 0)
-                           : std::max(0, (width + margin - 1 - int(age)) / quantum) * quantum;
+        int reserved;
+        if (mixed)
+            reserved = std::max(0, width + margin - int(age));
+        else if (writeBlock <= frames)
+            reserved = age < UInt32(margin) ? width : 0;
+        else
+            reserved = std::max(0, (width + margin - 1 - int(age)) / quantum) * quantum;
         int needed = safe + reserved;
         // The first producer block may span four 128-frame callbacks, then
         // switch to 128 at a different phase. Reserve two callbacks past
@@ -214,7 +223,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         int excess = std::min(int(available - frames) - needed, lead - spare - margin);
         if (unstable)
             excess = std::min(excess, lead - spare - width - margin);
-        if (priming && int(available - frames) < needed && !protectedMode) {
+        if (priming && int(available - frames) < needed && (!protectedMode || mixed)) {
             std::memset(output, 0, frames * kBytesPerFrame);
             return 0;
         }
@@ -269,9 +278,11 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         gSink.late = phase > int(writeBlock) + margin ? std::min(gSink.late + 1, 100u) : 0;
         // A slowly drifting writer can miss the next read by an entire block.
         // Rebuild a full quantum of reserve before crossing the phase boundary.
-        bool approaching =
-            (int(age) % quantum) < std::min(margin, std::max(std::min(48, width / 8), gSink.jitter + 8)) &&
-            int(available - frames) < needed;
+        const int earlyMargin = std::min(margin, std::max(std::min(48, width / 8), gSink.jitter + 8));
+        // An unaligned callback's age wraps even without drift. Only the
+        // residual queue plus age tracks a sustained loss of reserve there.
+        bool approaching = mixed ? phase < earlyMargin
+                                 : int(age) % quantum < earlyMargin && int(available - frames) < needed;
         gSink.early = approaching ? std::min(gSink.early + 1, 100u) : 0;
         if (gSink.countDown)
             --gSink.countDown;
@@ -302,8 +313,9 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
                 }
                 if (slip)
                     gCompressed.fetch_add(slip, std::memory_order_relaxed);
-            } else if (gSink.early >= 3 && !protectedMode) {
-                // Recover a small reserve by slowing down across the block.
+            } else if (gSink.early >= 3) {
+                // The guard adds a reserve, but a faster sink would eventually
+                // consume it without ongoing clock correction.
                 // Do not force a mismatched backward crossfade or wait for
                 // the (possibly long) forward-edit cooldown.
                 slip = -std::max(1, quantum / 128);

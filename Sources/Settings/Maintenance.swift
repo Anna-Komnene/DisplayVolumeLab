@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 import AppKit
 import SwiftUI
+import notify
 
 // Only version numbers enter the UI. A server response can never choose a
 // download URL, an executable or arguments for a privileged process.
@@ -53,7 +54,7 @@ enum Removal {
     PATH=/usr/bin:/bin:/usr/sbin:/sbin
     export PATH
     umask 077
-    app='/Applications/Display Volume Lab.app'
+    app='/Applications/Display Volume.app'
     drv='/Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver'
     base='/Library/Application Support/DisplayVolumeLab'
     route='/Library/LaunchAgents/local.displayvolumelab.Route.plist'
@@ -67,23 +68,102 @@ enum Removal {
     [ "$(plutil -extract Label raw -o - "$route")" = local.displayvolumelab.Route ]
     [ "$(plutil -extract Label raw -o - "$relay")" = local.displayvolumelab.Relay ]
     uid=$(stat -f %u /dev/console)
-    [ "$uid" -ge 500 ]
+    [ "$uid" -ge 500 ] && [ "$uid" = "$1" ] || exit 11
+    key=$2
+    """# + "\n" + transaction
+
+    // The tests run only this part with temporary paths and fake jobs.
+    static let transaction = #"""
+    routeJob="gui/$uid/local.displayvolumelab.Route"
+    relayJob=system/local.displayvolumelab.Relay
+    stoppedRoute=0
+    stoppedRelay=0
     dest=$(mktemp -d "$base/Uninstalled.XXXXXXXX")
-    stop_job() {
-        if launchctl print "$1" >/dev/null 2>&1; then
-            launchctl bootout "$1" || ! launchctl print "$1" >/dev/null 2>&1
-        fi
+    transfer() {
+        for item in "$route" "$relay" "$base/RelayService" "$base/DisplayWatch" "$base/measure05" "$base/bench05" "$drv" "$app"; do
+            case "$item" in
+                "$drv") backup="$dest/Audio.driver.backup" ;;
+                "$app") backup="$dest/Settings.app.backup" ;;
+                *) backup="$dest/${item##*/}" ;;
+            esac
+            if [ "$1" = backup ]; then
+                mv "$item" "$backup"
+            elif [ -e "$backup" ] && [ ! -e "$item" ] && [ ! -L "$item" ]; then
+                mv -n "$backup" "$item"
+            fi
+        done
     }
-    stop_job "gui/$uid/local.displayvolumelab.Route"
-    stop_job system/local.displayvolumelab.Relay
-    mv "$route" "$relay" "$base/RelayService" "$base/DisplayWatch" "$base/measure05" "$base/bench05" "$dest/"
-    mv "$drv" "$dest/Audio.driver.backup"
-    mv "$app" "$dest/Settings.app.backup"
+    restart_job() {
+        for delay in 0 0.25 0.5 1; do
+            sleep "$delay"
+            launchctl bootstrap "$1" "$2" && return
+        done
+        result=1
+    }
+    rollback() {
+        result=$?
+        set +e
+        transfer restore
+        [ "$stoppedRelay" = 0 ] || restart_job system "$relay"
+        [ "$stoppedRoute" = 0 ] || restart_job "gui/$uid" "$route"
+        rmdir "$dest" 2>/dev/null
+        exit "$result"
+    }
+    trap rollback EXIT
+    trap 'exit 1' HUP INT TERM
+    stop_job() {
+        launchctl bootout "$1" || ! launchctl print "$1" >/dev/null 2>&1
+        count=0
+        while launchctl print "$1" >/dev/null 2>&1; do
+            count=$((count+1))
+            [ "$count" -le 30 ] || exit 1
+            sleep 0.1
+        done
+    }
+    if launchctl print "$routeJob" >/dev/null 2>&1; then
+        stoppedRoute=1
+        stop_job "$routeJob"
+    fi
+    # Authorization can take minutes. Ask the original app to recheck its
+    # session and audio use now, while automatic switching is suspended.
+    notifyutil -p "$key" || exit 11
+    count=0
+    while :; do
+        answer=$(notifyutil -q -g "$key") || exit 11
+        case "$answer" in
+            1|"$key 1") break ;;
+            0|"$key 0") count=$((count+1)) ;;
+            *) exit 11 ;;
+        esac
+        [ "$count" -le 40 ] || exit 11
+        sleep 0.1
+    done
+    [ "$(stat -f %u /dev/console)" = "$uid" ] || exit 11
+    if launchctl print "$relayJob" >/dev/null 2>&1; then
+        stoppedRelay=1
+        stop_job "$relayJob"
+    fi
+    transfer backup
+    trap - EXIT HUP INT TERM
     """#
-    static var source: String {
-        let literal = script.replacingOccurrences(of: "\\", with: "\\\\")
+
+    // NSAppleScript blocks the main thread while awaiting authorization.
+    // Keep the reply handler on a worker queue and scope it to this attempt.
+    @MainActor static func run() -> Int {
+        let key = "local.displayvolumelab.remove." + UUID().uuidString
+        var token: Int32 = -1
+        guard notify_register_dispatch(key, &token, .global(qos: .userInitiated), { token in
+            _ = notify_set_state(token, OutputRoute.safeToRemove() ? 1 : 2)
+        }) == NOTIFY_STATUS_OK else { return 1 }
+        defer { _ = notify_cancel(token) }
+        let command = "set -- \(getuid()) \(key)\n" + script
+        let literal = command.replacingOccurrences(of: "\\", with: "\\\\")
                             .replacingOccurrences(of: "\"", with: "\\\"")
-        return "do shell script \"" + literal + "\" with administrator privileges"
+        guard let action = NSAppleScript(source: "do shell script \"" + literal + "\" with administrator privileges") else { return 1 }
+        var error: NSDictionary?
+        _ = action.executeAndReturnError(&error)
+        guard let error else { return 0 }
+        return error[NSAppleScript.errorNumber] as? Int ?? 1
     }
 }
 
@@ -107,7 +187,7 @@ struct MaintenanceCommands: Commands {
             }.disabled(activity.busy)
         }
         CommandGroup(before: .appTermination) {
-            Button(t("卸载显示器音量…", "Uninstall Display Volume Lab…")) {
+            Button(t("卸载 Display Volume…", "Uninstall Display Volume…")) {
                 activity.busy = true
                 Task { @MainActor in
                     defer { activity.busy = false }
@@ -124,9 +204,15 @@ struct MaintenanceCommands: Commands {
         dialog.messageText = title
         dialog.informativeText = detail
         if let action {
-            dialog.addButton(withTitle: action).hasDestructiveAction = destructive
+            let confirm = dialog.addButton(withTitle: action)
+            confirm.hasDestructiveAction = destructive
             let cancel = dialog.addButton(withTitle: t("取消", "Cancel"))
-            if destructive { dialog.window.defaultButtonCell = cancel.cell as? NSButtonCell }
+            cancel.keyEquivalent = "\u{1b}"
+            if destructive {
+                dialog.layout()
+                confirm.keyEquivalent = ""
+                dialog.window.defaultButtonCell = nil
+            }
         } else { dialog.addButton(withTitle: t("好", "OK")) }
         return dialog.runModal() == .alertFirstButtonReturn
     }
@@ -140,7 +226,7 @@ struct MaintenanceCommands: Commands {
                     NSWorkspace.shared.open(ReleaseCheck.page)
                 }
             } else {
-                tell(t("暂无更新", "No updates available"), "Display Volume Lab " + version)
+                tell(t("暂无更新", "No updates available"), "Display Volume " + version)
             }
         } catch {
             if tell(t("暂时无法检查更新", "Couldn’t check for updates"),
@@ -151,25 +237,22 @@ struct MaintenanceCommands: Commands {
     }
 
     @MainActor private func uninstall() async {
-        guard tell(t("卸载显示器音量？", "Uninstall Display Volume Lab?"),
+        guard tell(t("卸载 Display Volume？", "Uninstall Display Volume?"),
                    t("这会移除所有用户的应用、驱动和后台服务，保留本地设置与备份。完成后请手动重启 Mac。",
                      "This removes the app, driver and services for everyone. Local settings and backups are kept. Restart your Mac afterwards."),
                    action: t("卸载", "Uninstall"), destructive: true) else { return }
-        guard await Task.detached(operation: { OutputRoute.safeToRemove() }).value else {
+        let idle = await Task.detached { OutputRoute.safeToRemove() }.value
+        switch idle ? Removal.run() : 11 {
+        case -128: return
+        case 11:
             tell(t("请先切换输出", "Switch outputs first"),
-                 t("请将声音和提示音切到其他设备，停止播放，稍后重试。",
-                   "Move audio and alerts to another device, stop playback and try again."))
+                 t("请停止播放，将声音和提示音切到其他设备后重试。",
+                   "Stop playback and move audio and alerts to another device, then try again."))
             return
-        }
-        var error: NSDictionary?
-        let script = NSAppleScript(source: Removal.source)
-        _ = script?.executeAndReturnError(&error)
-        guard script != nil, error == nil else {
-            if error?[NSAppleScript.errorNumber] as? Int != -128 {
-                tell(t("未能完成卸载", "Uninstall incomplete"),
-                     t("请检查管理员权限和安装路径。必要时可重装后重试。",
-                       "Check administrator access and install paths. Reinstall if needed and retry."))
-            }
+        case 0: break
+        default:
+            tell(t("未能完成卸载", "Uninstall incomplete"),
+                 t("请重试。若仍未成功，请重新安装后再卸载。", "Try again. If needed, reinstall and try again."))
             return
         }
         tell(t("已卸载", "Uninstalled"),

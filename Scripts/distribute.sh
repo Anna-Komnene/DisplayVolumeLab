@@ -62,7 +62,7 @@ trap 'exit 1' HUP INT TERM
 root="$stage/root"
 cp -RX "$build/root" "$root"
 [ -z "$(find "$root" -type l -print -quit)" ] || fail "Unexpected symlink in build."
-app="$root/Applications/Display Volume Lab.app"
+app="$root/Applications/Display Volume.app"
 driver="$root/Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver"
 base="$root/Library/Application Support/DisplayVolumeLab"
 sign_code() {

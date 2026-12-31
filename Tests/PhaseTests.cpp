@@ -13,6 +13,7 @@ static UInt64 clockTick;
 #define mach_absolute_time() clockTick
 #define AudioGetCurrentHostTime() clockTick
 #include "Receiver.h"
+#include "Recovery.h"
 #undef AudioGetCurrentHostTime
 #undef mach_absolute_time
 
@@ -23,7 +24,7 @@ void at(double frame) {
 }
 struct Stream {
     link04::Channel s;
-    std::array<float, 2 * block> in{};
+    std::array<float, 4 * block> in{};
     std::array<float, 4 * block> out{};
     AudioBufferList buffers{1, {{2, 0, out.data()}}};
     Stream() {
@@ -40,7 +41,24 @@ struct Stream {
         s.beginSession();
         s.running = 1;
     }
+    void tone(double time, unsigned frames) {
+        static const auto wave = [] {
+            std::array<float, 97> samples{};
+            for (unsigned i = 0; i < samples.size(); ++i)
+                samples[i] = float(.625 * std::cos(2 * std::numbers::pi * i / samples.size()));
+            return samples;
+        }();
+        assert(2 * frames <= in.size());
+        const auto index = s.write.load();
+        for (unsigned i = 0; i < frames; ++i) {
+            in[2*i] = wave[(index + i) % wave.size()];
+            in[2*i+1] = -in[2*i];
+        }
+        at(time);
+        s.store(in.data(), frames);
+    }
     unsigned take(double time, unsigned frames = block) {
+        assert(2 * frames <= out.size());
         at(time);
         buffers.mBuffers[0].mDataByteSize = frames * 8;
         const auto before = s.rendered.load();
@@ -100,10 +118,7 @@ void adjacentSessions() {
 
 void jitter(unsigned quantum, unsigned phase, int ppm, unsigned deviation) {
     Stream x;
-    std::array<float, 97> wave{};
-    for (unsigned i = 0; i < wave.size(); ++i)
-        wave[i] = float(.625 * std::cos(2 * std::numbers::pi * i / wave.size()));
-    unsigned next = 0, index = 0;
+    unsigned next = 0;
     UInt32 state = 234617654;
     bool started = false;
     for (unsigned k = 0; k < 12000; ++k) {
@@ -111,12 +126,7 @@ void jitter(unsigned quantum, unsigned phase, int ppm, unsigned deviation) {
         const int offset = k ? int((state >> 8) % (2 * deviation + 1)) - int(deviation) : 0;
         const auto time = phase + k * quantum * (1. + ppm / 1.e6) + offset;
         while (next <= time) {
-            for (unsigned i = 0; i < block; ++i) {
-                x.in[2*i] = wave[index++ % wave.size()];
-                x.in[2*i+1] = -x.in[2*i];
-            }
-            at(next);
-            x.s.store(x.in.data(), block);
+            x.tone(next, block);
             next += block;
         }
         const auto rendered = x.take(time, quantum);
@@ -136,12 +146,85 @@ void jitter(unsigned quantum, unsigned phase, int ppm, unsigned deviation) {
     assert(started && x.s.queued() <= 3 * block);
     assert(x.s.write + x.s.longer == x.s.rendered + x.s.shorter + x.s.trim + x.s.queued());
 }
+
+// Hold the clock offset for several full block slips. An injected stall lasts
+// three callbacks, then the producer catches up on the very next callback.
+void drift(unsigned width, unsigned quantum, int ppm, unsigned stalls, unsigned applied) {
+    Stream x;
+    x.s.applied = applied;
+    link04::ReserveRecovery recovery;
+    unsigned next = 0, watchdog = 4800;
+    const unsigned seconds = stalls ? 240 : 120;
+    bool continuous = false;
+    float previous = 0;
+    for (unsigned k = 0; k < seconds * 48000 / quantum; ++k) {
+        const double t = quantum * .5 + k * quantum * (1. + ppm / 1.e6);
+        const bool stalled = (stalls && k >= 10 && k < 13) || (stalls > 1 && k >= 3000 && k < 3003);
+        const bool catchUp = (stalls && k == 13) || (stalls > 1 && k == 3003);
+        while (!stalled && next <= t) {
+            x.tone(catchUp ? t : next, width);
+            next += width;
+        }
+        const auto n = x.take(t, quantum);
+        // After priming, a short read is only expected during the injection.
+        if (k >= 4 && !stalled)
+            assert(n == quantum);
+        for (unsigned i = 0; i < n; ++i) {
+            const float sample = x.out[2*i];
+            assert(std::abs(sample) < .64f && x.out[2*i+1] == -.5f * sample);
+            if (continuous)
+                assert(std::abs(sample - previous) < .06f);
+            previous = sample;
+            continuous = true;
+        }
+        if (n != quantum)
+            continuous = false;
+        if (t >= watchdog) {
+            watchdog += 4800; // 100 ms while guarded, as in RelayService.
+            if (recovery.observe(x.s.dry, x.s.rendered, x.s.protect, !x.s.prime,
+                                 x.s.width, x.s.actual, x.s.applied))
+                x.s.protect = false;
+        }
+    }
+    assert(x.s.dry == stalls && !x.s.dropped && x.s.queued() <= 3 * std::max(width, quantum));
+    assert(x.s.write + x.s.longer == x.s.rendered + x.s.shorter + x.s.trim + x.s.queued());
+    assert(ppm < 0 ? x.s.longer > 0 : x.s.shorter > 0);
+    if (stalls) {
+        assert(x.s.protect);
+        assert(recovery.attempted == (applied == 256));
+    }
+}
+
+void shortTail(unsigned tail) {
+    Stream x;
+    x.in.fill(.5f);
+    at(0);
+    x.s.store(x.in.data(), 32);
+    assert(x.take(24, 32) == 32);
+    at(32);
+    x.s.store(x.in.data(), 32);
+    x.s.running = 0;
+    assert(x.take(56, tail) == tail && x.take(56 + tail, 32) == 32 - tail);
+    assert(!x.s.queued() && !x.s.dry && x.s.rendered == 64 && !receiver::invalidOutput);
+}
 } // namespace
 
 int main() {
     for (unsigned tail : {0u, 48u, block})
         missedPause(tail);
     adjacentSessions();
+    // In system mode the guard stays on. At 256 frames it releases once,
+    // then latches after the second underrun. Both paths must track drift.
+    drift(128, 128, -100, 1, 0);
+    drift(256, 256, -200, 2, 256);
+    for (int ppm : {-100, 100}) {
+        drift(32, 32, ppm, 0, 0);
+        for (unsigned quantum : {32u, 56u, 64u, 96u, 192u})
+            drift(128, quantum, ppm, 0, 0);
+    }
+    for (unsigned tail = 1; tail < 32; ++tail)
+        shortTail(tail);
+    std::puts("PASS guarded drift, small and non-integral block ratios, and 1–31 frame tails.");
     for (unsigned n : {block, 2 * block})
         for (int ppm : {-200, 100, 200})
             for (unsigned phase : {1u, 64u, 124u})

@@ -2,6 +2,81 @@
 import Foundation
 
 @main struct MaintenanceTests {
+    // Run only the transaction with unprivileged fixtures. No system paths,
+    // launchd domains, real notifications, AppleScript or audio devices.
+    static func transaction(_ mode: String, expected: Int32) throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let base = root.appendingPathComponent("Test Support")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let files = ["Test App", "Driver", "Route", "Relay", "Test Support/RelayService",
+                     "Test Support/DisplayWatch", "Test Support/measure05", "Test Support/bench05"]
+        let jobs = ["Route.job", "Relay.job"]
+        for item in files + jobs + ["Test Support/State"] {
+            try Data(item.utf8).write(to: root.appendingPathComponent(item))
+        }
+        let fixtures = #"""
+        set -eu
+        PATH=/nonexistent
+        app='Test App' drv=Driver base='Test Support' route=Route relay=Relay uid=501 key=test
+        sleep() { :; }
+        mktemp() { /usr/bin/mktemp "$@"; }
+        rmdir() { /bin/rmdir "$@"; }
+        stat() { if [ "$mode" = switched ]; then echo 502; else echo 501; fi; }
+        launchctl() {
+            name=${2##*.}
+            case "$1" in
+                print) [ -f "$name.job" ] ;;
+                bootout) /bin/mv "$name.job" "$name.stopped" ;;
+                bootstrap)
+                    if [ ! -e "$3.retry" ]; then : > "$3.retry"; return 1; fi
+                    [ -f "$3" ] && /bin/mv "$3.stopped" "$3.job" ;;
+                *) exit 60 ;;
+            esac
+        }
+        notifyutil() {
+            [ ! -e Route.job ] && [ -e Relay.job ] || return 1
+            if [ "$1" = -p ]; then return 0; fi
+            case "$mode" in
+                busy) echo "test 2" ;;
+                timeout) echo "test 0" ;;
+                invalid) echo "other 1" ;;
+                *) echo "test 1" ;;
+            esac
+        }
+        mv() {
+            if [ "$mode" = fail ] && [ "$1" = "$app" ]; then return 42; fi
+            /bin/mv "$@"
+        }
+        """#
+        let runner = Process()
+        runner.executableURL = URL(fileURLWithPath: "/bin/sh")
+        runner.arguments = ["-c", fixtures + "\n" + Removal.transaction]
+        runner.environment = ["mode": mode]
+        runner.currentDirectoryURL = root
+        try runner.run()
+        runner.waitUntilExit()
+        precondition(runner.terminationStatus == expected, "Unexpected result for \(mode)")
+        let contents = try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+        let backups = contents.filter { $0.lastPathComponent.hasPrefix("Uninstalled.") }
+        precondition(backups.count == (expected == 0 ? 1 : 0))
+        for item in files + jobs {
+            let location = root.appendingPathComponent(item)
+            precondition(fm.fileExists(atPath: location.path) == (expected != 0))
+            if expected != 0 {
+                let restored = try Data(contentsOf: location)
+                precondition(restored == Data(item.utf8))
+            }
+        }
+        if let dest = backups.first {
+            let saved = try fm.contentsOfDirectory(atPath: dest.path)
+            precondition(saved.count == files.count && saved.contains("Settings.app.backup") &&
+                         saved.contains("Audio.driver.backup"))
+        }
+        precondition(fm.fileExists(atPath: base.appendingPathComponent("State").path))
+    }
+
     static func main() throws {
         let sample = #"{"tag_name":"v0.10.0","draft":false,"prerelease":false,"html_url":"file:///invalid"}"#
         let newer = try ReleaseCheck.newer(Data(sample.utf8), than: "0.7.0")
@@ -20,6 +95,8 @@ import Foundation
                 fatalError("Unexpected release accepted")
             } catch {}
         }
+        precondition(Removal.script.contains("app='/Applications/Display Volume.app'") &&
+                     Removal.script.contains("local.displayvolumelab.Settings"))
         precondition(!Removal.script.contains("rm ") && !Removal.script.contains("killall") &&
                      !Removal.script.contains("/State") && !Removal.script.contains("sudo"))
         let parser = Process()
@@ -28,6 +105,11 @@ import Foundation
         try parser.run()
         parser.waitUntilExit()
         precondition(parser.terminationStatus == 0)
-        print("PASS release parsing, stable versions, fixed removal paths and shell syntax (no execution).")
+        for mode in ["busy", "timeout", "invalid", "switched"] {
+            try transaction(mode, expected: 11)
+        }
+        try transaction("fail", expected: 42)
+        try transaction("ok", expected: 0)
+        print("PASS release parsing, removal preflight, post-authorization checks and rollback in temporary fixtures.")
     }
 }

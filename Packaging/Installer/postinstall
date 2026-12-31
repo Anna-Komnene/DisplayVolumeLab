@@ -8,7 +8,7 @@ folder='/Library/Application Support/DisplayVolumeLab'
 plist=/Library/LaunchDaemons/local.displayvolumelab.Relay.plist
 /usr/bin/codesign --verify --strict "$folder/RelayService"
 /usr/bin/codesign --verify --strict /Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver
-/usr/bin/codesign --verify --deep --strict '/Applications/Display Volume Lab.app'
+/usr/bin/codesign --verify --deep --strict -R '=identifier "local.displayvolumelab.Settings"' '/Applications/Display Volume.app'
 [ ! -L "$folder/State" ] || exit 1
 /usr/bin/install -d -o _coreaudiod -g _coreaudiod -m 0700 "$folder/State"
 /usr/sbin/chown root:wheel "$plist"
@@ -48,4 +48,15 @@ route=/Library/LaunchAgents/local.displayvolumelab.Route.plist
 uid=$(/usr/bin/stat -f %u /dev/console)
 if [ "$uid" -ge 500 ] && /bin/launchctl print "gui/$uid" >/dev/null 2>&1; then
     register_job "gui/$uid" local.displayvolumelab.Route "$route"
+fi
+
+# A renamed bundle may survive an upgrade at its former path. Only archive
+# our signed, installer-owned copy after the new installation is operational.
+legacy='/Applications/Display Volume Lab.app'
+if [ -d "$legacy" ] && [ ! -L "$legacy" ] && [ "$(/usr/bin/stat -f %u "$legacy")" = 0 ] &&
+    [ "$(/usr/bin/plutil -extract CFBundleExecutable raw "$legacy/Contents/Info.plist")" = DisplayVolumeSettings ] &&
+    /usr/bin/codesign --verify --deep --strict -R '=identifier "local.displayvolumelab.Settings"' "$legacy"; then
+    [ ! -L "$folder" ] && [ "$(/usr/bin/stat -f %u "$folder")" = 0 ] || exit 1
+    backup=$(/usr/bin/mktemp -d "$folder/PreviousApp.XXXXXXXX")
+    /bin/mv "$legacy" "$backup/Settings.app.backup"
 fi

@@ -1,0 +1,83 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.949020,0.945098,0.933333,1.000000"
+  },
+  "fill-specializations" : [
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "extended-srgb:0.160784,0.160784,0.172549,1.000000"
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Stripe.png",
+          "name" : "Stripe"
+        },
+        {
+          "glass" : false,
+          "image-name" : "Grip.png",
+          "name" : "Grip"
+        },
+        {
+          "glass" : false,
+          "image-name" : "Fader.png",
+          "name" : "Fader"
+        }
+      ],
+      "name" : "Fader",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Track.png",
+          "name" : "Track"
+        }
+      ],
+      "name" : "Track",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false
+    },
+    {
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "extended-srgb:0.949020,0.941176,0.917647,1.000000"
+              }
+            }
+          ],
+          "glass" : false,
+          "image-name" : "Scale.png",
+          "name" : "Scale"
+        }
+      ],
+      "name" : "Scale",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

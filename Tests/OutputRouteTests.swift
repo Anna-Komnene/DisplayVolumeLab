@@ -11,9 +11,10 @@ private final class Fixture {
     var accepted = true
     var valid = true
     var pending = false
+    var protectedOutput = false
     var afterWrite: (Fixture) -> Void = { _ in }
 
-    func apply(follow: Bool = true) -> Bool {
+    func apply(follow: Bool = true, expectedProtected: Bool = false) -> Bool {
         let transaction = RouteChange(read: { role in
             role == .main ? self.main : self.alerts
         }, write: { role, id in
@@ -28,7 +29,7 @@ private final class Fixture {
             return true
         }, pause: {
             if self.pending { self.main = 2 }
-        })
+        }, sourceUnchanged: { self.protectedOutput == expectedProtected })
         do {
             try transaction.move(from: 1, to: 2, follow: follow, valid: { self.valid },
                                  afterMain: { self.moved = true; self.followed = $0 })
@@ -77,7 +78,18 @@ private final class Fixture {
         let expired = Fixture()
         expired.afterWrite = { $0.valid = false }
         precondition(!expired.apply() && !expired.moved && expired.writes == [.main])
-        print("PASS 12 simulated route changes, independent alerts, device removal, races and failure handling.")
+        // The user chose the built-in speaker, then plugged in headphones
+        // while the virtual device was publishing. The HAL ID is unchanged.
+        let plugged = Fixture()
+        plugged.protectedOutput = true
+        precondition(!plugged.apply() && plugged.writes.isEmpty && plugged.main == 1)
+        let unplugged = Fixture()
+        precondition(!unplugged.apply(expectedProtected: true) && unplugged.writes.isEmpty)
+        let confirmed = Fixture()
+        confirmed.protectedOutput = true
+        confirmed.afterWrite = { $0.protectedOutput = false }
+        precondition(confirmed.apply(expectedProtected: true) && confirmed.followed == true)
+        print("PASS 15 simulated route changes, headphone jack changes, alerts, removal and failure handling.")
 
         // A name shared by two displays is irrelevant. The selected device can
         // have a different local number after a restart or in another process.
@@ -85,6 +97,21 @@ private final class Fixture {
         let key = "17695db69ba8fcfa754396bf42b35e9df24d585ed78bff2b668ab2c585f93164"
         let match = DisplayMatch(key: key, challenge: challenge)!
         let a = "fixture:displayA", b = "fixture:displayB"
+        precondition(DisplayMatch.selectionKey(uid: a, challenge: challenge) == key)
+        precondition(DisplayMatch.selectionKey(uid: a, challenge: challenge.uppercased()) == key)
+        precondition(DisplayMatch.selectionKey(uid: b, challenge: challenge) != key)
+        for salt in ["", challenge + "00", String(challenge.dropLast()), "X" + challenge.dropFirst()] {
+            precondition(DisplayMatch.selectionKey(uid: a, challenge: salt) == nil)
+        }
+        for uid in ["", "a\0b", OutputRoute.virtualUID, String(repeating: "x", count: 1024)] {
+            precondition(DisplayMatch.selectionKey(uid: uid, challenge: challenge) == nil)
+        }
+        precondition(!DisplayMatch.sameUID(nil, nil))
+        precondition(!DisplayMatch.sameUID("é", "e\u{301}"))
+        precondition(DisplayMatch.unique(9, uid: a, among: [(42, b), (9, a)]))
+        precondition(!DisplayMatch.unique(9, uid: a, among: [(42, a), (9, a)]))
+        precondition(!DisplayMatch.unique(9, uid: a, among: [(42, a), (9, b)]))
+        precondition(!DisplayMatch.unique(9, uid: a, among: []))
         precondition(match.resolve([(42, a), (9, b)])?.id == 42)
         precondition(match.resolve([(42, b), (9, a)])?.id == 9)
         precondition(match.resolve([(42, a), (9, a)]) == nil)
@@ -97,6 +124,8 @@ private final class Fixture {
         let unicode = DisplayMatch(key: "f3e49ee3dac44950bd5ddc7413f538612ad4d4100d98a241e209ab8569368744",
                                    challenge: challenge)!
         precondition(unicode.resolve([(12, "样例屏幕")])?.id == 12)
+        precondition(DisplayMatch.selectionKey(uid: "样例屏幕", challenge: challenge) ==
+                     "f3e49ee3dac44950bd5ddc7413f538612ad4d4100d98a241e209ab8569368744")
         let status = "published=yes,available=yes,version=0.7.0,targetID=91,routeEpoch="
         precondition(RouteSession(status.replacingOccurrences(of: "0.7.0", with: "0.6.2") + "17") == nil)
         let first = RouteSession(status + "17")!
@@ -121,6 +150,29 @@ private final class Fixture {
         }
         let legacy = Data(#"{"uid":"fixture:old","followed":true}"#.utf8)
         precondition(RouteHistory.decode(legacy, for: first) == nil)
-        print("PASS cross-process display identity, duplicate UIDs and session-bound undo after reconnect.")
+
+        // A button or confirmation can outlive a reconnect or another route
+        // change. Identical display names must not let a stale action through.
+        var expected = OutputRoute(isActive: true, canRestore: true, currentName: "Display Volume",
+                                   restoreName: "Monitor", volume: 0.4, muted: false, currentID: 42,
+                                   currentUID: OutputRoute.virtualUID, restoreUID: a,
+                                   restoreDisplayKey: key, epoch: first.epoch, relayID: first.relayID)
+        let original = RouteHistory(uid: a, followed: true, epoch: first.epoch)
+        let replacement = RouteHistory(uid: b, followed: true, epoch: first.epoch)
+        let reattached = RouteHistory(uid: a, followed: true, epoch: second.epoch)
+        precondition(expected.matchesRestore(current: 42, session: first, history: original))
+        precondition(!expected.matchesRestore(current: 42, session: first, history: replacement))
+        precondition(!expected.matchesRestore(current: 42, session: first, history: reattached))
+        precondition(!expected.matchesRestore(current: 42, session: second, history: reattached))
+        precondition(!expected.matchesRestore(current: 43, session: first, history: original))
+        expected.relayID = 92
+        precondition(!expected.matchesRestore(current: 42, session: first, history: original))
+        expected.relayID = first.relayID
+        expected.restoreUID = nil
+        precondition(!expected.matchesRestore(current: 42, session: first, history: original))
+        expected.restoreUID = a
+        expected.epoch = nil
+        precondition(!expected.matchesRestore(current: 42, session: first, history: original))
+        print("PASS window keys, exact local identities, duplicate UIDs and session-bound undo after reconnect.")
     }
 }

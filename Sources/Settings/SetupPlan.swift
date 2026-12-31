@@ -43,6 +43,9 @@ struct Snapshot: Codable, Sendable {
         }
 
         // Missing capability information never counts as a fixed-volume output.
+        var supportsSystemVolume: Bool {
+            nativeVolume == true && volumeSupport == "native"
+        }
         var fixedVolume: Bool {
             nativeVolume == false && volumeSupport == "fixed"
         }
@@ -57,9 +60,16 @@ struct Snapshot: Codable, Sendable {
         func label(in snapshot: Snapshot, unnamed: String) -> String {
             let duplicates = snapshot.devices.filter { $0.name == name && $0.transport == transport }
             let title = name.isEmpty ? unnamed : name
-            // A short suffix distinguishes look-alikes without exposing a UID.
-            let suffix = duplicates.count > 1 ? " · #\(id)" : ""
-            return title + (snapshot.devices.filter { $0.name == name }.count > 1 ? " · " + transport + suffix : "")
+            let sameName = snapshot.devices.filter { $0.name == name }
+            guard sameName.count > 1 else { return title }
+            // Window keys keep the suffix stable across CLI restarts and
+            // enumeration order changes. Never expose a process-local ID.
+            let base = sameName.count == duplicates.count ? title : "\(title) · \(transport)"
+            let ordered = duplicates.sorted { $0.key < $1.key }
+            if ordered.count > 1, let index = ordered.firstIndex(of: self) {
+                return "\(base) (\(index + 1))"
+            }
+            return base
         }
     }
     let devices: [Device]
@@ -71,8 +81,27 @@ struct Snapshot: Codable, Sendable {
     let playing: Bool
     var relayID: UInt32 = 0
     var challenge = ""
+    var preferencesUnavailable: Bool?
+    var volumeSaveFailed: Bool?
+    var outputError: Int?
+
+    func uniqueDisplay(key: String?) -> Device? {
+        guard let key, !key.isEmpty else { return nil }
+        let matches = devices.filter { $0.key == key }
+        return matches.count == 1 && matches[0].id != 0 ? matches[0] : nil
+    }
+
+    // The suffix distinguishes displays, not HDMI port numbers. Use the
+    // same order for each group of look-alikes in the window and picker.
+    var displayOrder: [Device] {
+        devices.sorted {
+            if $0.name != $1.name { return $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return ($0.transport, $0.key) < ($1.transport, $1.key)
+        }
+    }
 
     var eligible: [Device] {
+        guard preferencesUnavailable != true else { return [] }
         let counts = Dictionary(grouping: devices, by: \.key)
         return devices.filter {
             $0.compatible && $0.fixedVolume && $0.id != 0 && !$0.key.isEmpty && counts[$0.key]?.count == 1 &&
@@ -96,7 +125,7 @@ struct SetupPlan: Sendable {
     private var requiresSelection = false
     private var edits: [String: DisplayPreset] = [:]
 
-    init(_ state: Snapshot, keeping draft: SetupPlan? = nil) {
+    init(_ state: Snapshot, keeping draft: SetupPlan? = nil, committedKey: String? = nil) {
         snapshot = state
         let choices = state.eligible
         selected = state.saved?.key ?? (!state.configured && choices.count == 1 ? choices[0].key : "")
@@ -107,6 +136,12 @@ struct SetupPlan: Sendable {
             guard let edit = old.edits[candidate.key],
                   old.unchanged(candidate, in: old.snapshot) else { continue }
             edits[candidate.key] = edit
+        }
+        // A verified save can change the selected target and its preset.
+        // Leave other displays' matching drafts pending until their own save.
+        if let committedKey, committedKey == old.selected, old.saved(in: state) {
+            edits[committedKey] = nil
+            return
         }
         // Never silently preselect a replacement on a second automatic refresh.
         if old.requiresSelection {

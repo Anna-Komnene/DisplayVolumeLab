@@ -15,13 +15,22 @@ private actor FakeSetup: SetupIO {
     private var sequence: UInt32 = 0
     private var active = false
     private var previous = "Speakers"
+    private var uid = "original-uid"
+    private var physicalScreen: String?
+    private var muted = false
+    private var epoch: UInt64 = 1
+    private var restorable = true
+    private var heldRead: CheckedContinuation<Void, Never>?
+    private var holdNextRead = false
     private var level: Float = 0.25
-    private var nextLevel: Float?
     private var events: [String] = []
     private var driverReady = false
     private var canUse: Bool
     private var playing: Bool
     private var support = "fixed"
+    private var preferencesUnavailable = false
+    private var volumeSaveFailed = false
+    private var outputError = 0
 
     init(_ ids: [UInt32] = [42], compatible: Bool = true, playing: Bool = false,
          mode: Mode = .normal) {
@@ -48,7 +57,9 @@ private actor FakeSetup: SetupIO {
         let current = saved.flatMap { presets[$0] } ?? DisplayPreset()
         return Snapshot(devices: devices, mode: current.mode, status: "", configured: saved != nil,
                         autoSwitch: current.policy != 0, driverReady: driverReady, playing: playing,
-                        relayID: sequence + 100, challenge: String(format: "%032x", sequence))
+                        relayID: sequence + 100, challenge: String(format: "%032x", sequence),
+                        preferencesUnavailable: preferencesUnavailable, volumeSaveFailed: volumeSaveFailed,
+                        outputError: outputError)
     }
 
     func save(_ key: String, _ preset: DisplayPreset) async throws {
@@ -63,16 +74,24 @@ private actor FakeSetup: SetupIO {
     }
     func wake() async { events.append("wake"); driverReady = true }
     func current() async -> OutputRoute {
-        let route = OutputRoute(isActive: active, canRestore: active,
+        let route = OutputRoute(isActive: active, canRestore: active && restorable,
                                 currentName: active ? "Display Volume Lab" : previous,
-                                restoreName: active ? previous : "", volume: active ? level : nil, muted: false,
-                                currentID: active ? 808 : outputID, headphones: !active && mode == .headphones)
-        if let nextLevel { level = nextLevel; self.nextLevel = nil }
+                                restoreName: active ? previous : "", volume: active ? level : nil, muted: muted,
+                                currentID: active ? 808 : outputID, headphones: !active && mode == .headphones,
+                                currentUID: active ? OutputRoute.virtualUID : uid,
+                                restoreUID: active && restorable ? uid : nil,
+                                currentDisplayKey: active ? nil : physicalScreen,
+                                restoreDisplayKey: active && restorable ? physicalScreen : nil,
+                                epoch: active ? epoch : nil, relayID: active ? sequence + 100 : nil)
+        if holdNextRead {
+            holdNextRead = false
+            await withCheckedContinuation { heldRead = $0 }
+        }
         return route
     }
 
-    func activate(key: String, challenge: String, relayID: UInt32, expectedOutput: UInt32) async throws {
-        precondition(expectedOutput == outputID)
+    func activate(key: String, challenge: String, relayID: UInt32, expected: OutputRoute) async throws {
+        precondition(expected.currentID == outputID && expected.currentUID == uid)
         precondition(key == saved && relayID == sequence + 100 && challenge == String(format: "%032x", sequence))
         events.append("activate \(key)")
         if mode == .denyOnce {
@@ -81,17 +100,35 @@ private actor FakeSetup: SetupIO {
         }
         if mode != .ignore { active = true }
     }
-    func restore() async throws { events.append("restore"); active = false }
+    func restore(expected: OutputRoute) async throws {
+        precondition(expected.epoch == epoch && expected.restoreUID == uid)
+        events.append("restore")
+        active = false
+    }
+    func changeUID() { uid += "-replaced" }
+    func loseHistory() { restorable = false }
+    func reconnect() { epoch += 1 }
+    func changeMute() { muted.toggle() }
+    func delayReading() { holdNextRead = true }
+    func waitingForRead() -> Bool { heldRead != nil }
+    func releaseReading() {
+        heldRead?.resume()
+        heldRead = nil
+    }
+    func directOutput(_ key: String?) { physicalScreen = key; previous = "Screen" }
     func hotPlug(_ newIDs: [UInt32]) { ids = newIDs }
     func replaceWithLookAlike() { keySuffix = "-replacement" }
     func sameNameOutput() { outputID += 1 }
     func playback(_ playing: Bool) { self.playing = playing }
     func capability(_ support: String) { self.support = support }
+    func preferencesFailed(_ failed: Bool) { preferencesUnavailable = failed }
+    func volumeFailed(_ failed: Bool) { volumeSaveFailed = failed }
+    func outputFailed(_ code: Int) { outputError = code }
     func disconnectPrevious() { previous = "Another output" }
     func failNextSave() { mode = .failSaveOnce }
     func slowWrites() { mode = .slow }
     func changePreset() { if let key = saved { presets[key]?.cap = 31 } }
-    func nextKeyPress() { nextLevel = 0.375 }
+    func nextKeyPress() { level = 0.375 }
 
     func expect(_ expected: [String], line: UInt = #line) {
         precondition(events == expected, "Unexpected operations at line \(line) — \(events)")
@@ -112,8 +149,9 @@ private actor FakeSetup: SetupIO {
         await model.proceed()
         await service.expect(["save 42 128 1 true 100", "activate 42"])
         precondition(model.active && model.route?.canRestore == true && model.error == nil)
-        await service.nextKeyPress()
         model.checkKeys()
+        await service.nextKeyPress()
+        model.volumeChanged()
         for _ in 0..<100 where model.checking { try? await Task.sleep(for: .milliseconds(20)) }
         precondition(model.verified && !model.checking && model.route?.volume == 0.375)
         await service.expect([])
@@ -124,6 +162,46 @@ private actor FakeSetup: SetupIO {
         await model.proceed()
         await service.expect(["activate 42"])
         precondition(model.active)
+        await service.volumeFailed(true)
+        await model.reload()
+        precondition(model.saveWarning != nil && model.canContinue && model.outputWarning == nil)
+        await service.volumeFailed(false)
+        await service.outputFailed(-50)
+        await model.reload(automatic: true)
+        model.checkKeys()
+        precondition(model.saveWarning == nil && model.outputWarning?.contains("-50") == false)
+        precondition(!model.checking && !model.verified)
+        precondition(model.canContinue && model.route?.canRestore == true)
+        await model.proceed()
+        await service.expect(["restore"])
+        await service.outputFailed(0)
+        await model.reload()
+        precondition(model.outputWarning == nil)
+
+        // A failed preferences read must never be treated as first use, even
+        // if the service still returns one fully compatible display.
+        let damaged = FakeSetup()
+        let blocked = SetupModel(io: damaged, text: AppText(chinese: true))
+        await damaged.preferencesFailed(true)
+        await blocked.reload()
+        precondition(blocked.error?.contains("保留") == true && !blocked.canSaveOnly && !blocked.canContinue)
+        await blocked.saveOnly()
+        await blocked.proceed()
+        await damaged.expect([])
+        await damaged.preferencesFailed(false)
+        await blocked.reload()
+        precondition(blocked.canContinue && blocked.canSaveOnly && blocked.error == nil)
+        blocked.edit { $0.preset.cap = 15 }
+        await damaged.preferencesFailed(true)
+        await blocked.proceed()
+        precondition(blocked.error != nil && !blocked.canContinue && !blocked.canSaveOnly)
+        precondition(blocked.needsConfirmation && blocked.plan?.preset.cap == 15)
+        await damaged.expect([])
+        await damaged.preferencesFailed(false)
+        await blocked.reload()
+        await blocked.proceed()
+        await damaged.expect(["save 42 128 1 true 15", "activate 42"])
+        precondition(blocked.active && !blocked.needsConfirmation)
 
         let auto = FakeSetup()
         let prefs = SetupModel(io: auto)
@@ -255,30 +333,158 @@ private actor FakeSetup: SetupIO {
         await switcher.saveOnly()
         await dual.expect(["save 77 128 1 true 72"])
         precondition(switcher.active && switcher.plan?.preset.ultra == false)
+
+        // A proposed B switch must not replace the Settings selection,
+        // cancel a pending A save, or get lost during automatic refresh.
+        let cancelSource = FakeSetup([42, 77])
+        let panel = SetupModel(io: cancelSource, editDelay: .milliseconds(35))
+        await panel.reload()
+        let a = panel.plan!.snapshot.devices[0], b = panel.plan!.snapshot.devices[1]
+        await panel.connect(a, from: panel.route!)
+        await cancelSource.expect(["save 42 128 1 true 100", "activate 42"])
+        panel.edit { $0.preset.cap = 61 }
+        await panel.connect(b, from: panel.route!)
+        let canceled = panel.switchRequest!
+        precondition(canceled.kind == .display && canceled.key == "77" && panel.pendingEdit)
+        try? await Task.sleep(for: .milliseconds(65))
+        await cancelSource.expect([])
+        await panel.respond(to: canceled, accepting: false)
+        for _ in 0..<100 where panel.pendingEdit { try? await Task.sleep(for: .milliseconds(10)) }
+        await cancelSource.expect(["save 42 128 1 true 61"])
+        precondition(panel.active && panel.plan?.selected == "42")
+        await panel.connect(b, from: panel.route!)
+        let change = panel.switchRequest!
+        await panel.reload(automatic: true)
+        await panel.respond(to: change, accepting: true)
+        await cancelSource.expect(["save 77 128 1 true 100"])
+        precondition(panel.active && panel.plan?.selected == "77")
+        print("PASS preserving the editor on cancel and completing a switch across deferred refresh")
+
+        // Saving B must leave A's lower cap pending, including across refresh.
+        let cross = FakeSetup([42, 77])
+        let drafts = SetupModel(io: cross)
+        await drafts.reload()
+        drafts.edit { $0.selected = "42"; $0.preset.cap = 15 }
+        drafts.edit { $0.selected = "77"; $0.preset.cap = 65 }
+        await drafts.proceed()
+        await cross.expect(["save 77 128 1 true 65", "activate 77"])
+        precondition(drafts.needsConfirmation && !drafts.pendingEdit && drafts.plan?.selected == "77")
+        await drafts.reload(automatic: true)
+        drafts.edit { $0.selected = "42" }
+        precondition(drafts.plan?.preset.cap == 15 && drafts.changingDisplay)
+        await drafts.proceed()
+        let confirmA = drafts.switchRequest!
+        drafts.switchRequest = nil
+        await drafts.proceed(confirmed: confirmA)
+        await cross.expect(["save 42 128 1 true 15"])
+        precondition(!drafts.needsConfirmation && drafts.plan?.selected == "42")
         // A visible accessory requires an explicit switch. Even as capability
         // support changes, an automatic refresh must never activate anything.
         let accessory = FakeSetup(mode: .headphones)
         let phones = SetupModel(io: accessory, text: AppText(chinese: false))
         await phones.reload()
-        precondition(phones.action == "Switch to Screen")
+        precondition(phones.route?.headphones == true)
         await phones.reload(automatic: true)
         await accessory.expect([])
         await phones.proceed()
+        await accessory.expect([])
+        precondition(phones.switchRequest?.kind == .external)
+        await phones.respond(to: phones.switchRequest!, accepting: false) // Escape
+        await phones.proceed()
+        let confirmExternal = phones.switchRequest!
+        await phones.respond(to: confirmExternal, accepting: true)
         await accessory.expect(["save 42 128 1 true 100", "activate 42"])
-        precondition(phones.action == "Switch back to AirPods Pro")
+        precondition(phones.canRestore && phones.route?.restoreName == "AirPods Pro")
+        precondition(phones.volumeControl == .enabled)
         await accessory.disconnectPrevious()
         await phones.proceed()
         await accessory.expect([])
         precondition(phones.active && phones.error != nil)
 
+        // A matching device name or recycled number cannot authorize a toggle.
+        let named = FakeSetup()
+        await named.directOutput(nil)
+        let namedWindow = SetupModel(io: named)
+        await namedWindow.reload()
+        precondition(namedWindow.outputDisplay == nil && namedWindow.volumeControl == nil)
+        await named.changeUID()
+        await namedWindow.proceed()
+        await named.expect([])
+        precondition(namedWindow.error != nil)
+
+        let direct = FakeSetup()
+        await direct.directOutput("42")
+        let controls = SetupModel(io: direct, needsIntroduction: true)
+        await controls.reload()
+        precondition(controls.volumeControl == .off)
+        await controls.connect(controls.outputDisplay!, from: controls.route!)
+        await direct.expect([])
+        let intro = controls.switchRequest!
+        precondition(intro.kind == .introduction)
+        precondition(controls.needsIntroduction && controls.volumeControl == .off)
+        await controls.respond(to: intro, accepting: true)
+        await direct.expect(["save 42 128 1 true 100", "activate 42"])
+        precondition(!controls.needsIntroduction && controls.volumeControl == .on)
+        controls.checkKeys()
+        await direct.changeMute()
+        controls.volumeChanged()
+        for _ in 0..<100 where controls.route?.muted != true { try? await Task.sleep(for: .milliseconds(5)) }
+        precondition(controls.route?.muted == true && controls.verified)
+        // Simulate a stale notification finishing after a newer refresh.
+        await direct.delayReading()
+        controls.volumeChanged()
+        for _ in 0..<100 {
+            if await direct.waitingForRead() { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let suspended = await direct.waitingForRead()
+        precondition(suspended)
+        await direct.changeMute()
+        await controls.reload(automatic: true)
+        await direct.releaseReading()
+        try? await Task.sleep(for: .milliseconds(30))
+        precondition(controls.route?.muted == false && controls.volumeControl == .on)
+        await controls.restore()
+        let disable = controls.switchRequest!
+        precondition(disable.kind == .disable)
+        await direct.expect([])
+        await controls.respond(to: disable, accepting: true)
+        await direct.expect(["restore"])
+        precondition(controls.volumeControl == .off && controls.error == nil)
+        await controls.proceed()
+        await direct.expect(["activate 42"])
+        await controls.restore()
+        let staleDisable = controls.switchRequest!
+        await direct.reconnect()
+        await controls.respond(to: staleDisable, accepting: true)
+        await direct.expect([])
+        precondition(controls.error != nil)
+        await direct.loseHistory()
+        await controls.reload()
+        precondition(controls.volumeControl == .enabled && !controls.canRestore)
+        await controls.restore()
+        await direct.expect([])
+        let replacedOutput = FakeSetup()
+        let undo = SetupModel(io: replacedOutput)
+        await undo.reload()
+        await undo.proceed()
+        await replacedOutput.expect(["save 42 128 1 true 100", "activate 42"])
+        await replacedOutput.changeUID()
+        await undo.restore()
+        precondition(undo.error != nil)
+        await replacedOutput.expect([])
+        print("PASS first use, direct toggle, mute refresh, external confirmation and safe restore")
+
         for support in ["native","unknown","invalid"] {
             let capability = FakeSetup()
             let blocked = SetupModel(io: capability)
             await blocked.reload()
+            await capability.directOutput("42")
             await capability.capability(support)
             await blocked.proceed()
             await blocked.reload()
             precondition(!blocked.canContinue)
+            precondition(blocked.volumeControl == (support == "native" ? .native : .unknown))
             await blocked.proceed()
             await capability.expect([])
         }
@@ -316,6 +522,19 @@ private actor FakeSetup: SetupIO {
         await editor.retrySave()
         await writes.expect(["save 42 128 1 true 77 ultra"])
         precondition(!editor.pendingEdit && editor.error == nil)
+        // Losing read access during a debounced edit cancels the timer.
+        // A successful refresh must offer Retry, not an endless Saving state.
+        await writes.preferencesFailed(true)
+        editor.edit { $0.preset.cap = 33 }
+        for _ in 0..<100 where editor.route != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(editor.route == nil && editor.pendingEdit)
+        await writes.preferencesFailed(false)
+        await editor.reload(automatic: true)
+        precondition(editor.error != nil && editor.route != nil && editor.pendingEdit)
+        await writes.expect([])
+        await editor.retrySave()
+        await writes.expect(["save 42 128 1 true 33 ultra"])
+        precondition(!editor.pendingEdit && editor.error == nil)
         editor.edit { $0.preset.cap = 50 }
         editor.edit { $0.selected = "77" }
         editor.edit { $0.preset.ultra = true }
@@ -347,6 +566,7 @@ private actor FakeSetup: SetupIO {
         await close.expect(["save 42 128 1 true 57"])
         precondition(!window.needsConfirmation)
         print("PASS explicit discard before debounce and quit protection during a write")
+        print("PASS per-display draft commits, unreadable preferences and output failure recovery")
         print("PASS one-click activation/restore, headphone and native-volume safety, deferred edits and retry")
         print("PASS save-only safety, explicit target consent and per-display recall")
         print("PASS simulated first run, save only, reconnect preference, blocked devices, route failure, retry, restore and volume key.")

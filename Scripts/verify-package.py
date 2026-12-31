@@ -113,7 +113,7 @@ def contents(tree, team):
         require(job.read_bytes() == (ROOT / "Packaging" / job.name).read_bytes(), "launchd definition changed")
         expected.add(job)
 
-    app = payload / "Applications/Display Volume Lab.app"
+    app = payload / "Applications/Display Volume.app"
     driver = payload / "Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver"
     base = payload / "Library/Application Support/DisplayVolumeLab"
     tools = [base / name for name in ("RelayService", "DisplayWatch", "measure05", "bench05")]
@@ -126,6 +126,15 @@ def contents(tree, team):
         original = plistlib.loads((ROOT / "Sources" / source / "Info.plist").read_bytes())
         for key in ("CFBundleIdentifier", "CFBundleExecutable", "CFBundleVersion", "CFBundleShortVersionString"):
             require(actual[key] == original[key], f"{source} {key} mismatch")
+        if bundle == app:
+            require(actual["CFBundleName"] == actual["CFBundleDisplayName"] == app.stem,
+                    "application name mismatch")
+            require(actual["CFBundleIconFile"] == "AppIcon", "missing fallback icon reference")
+            if "CFBundleIconName" in actual:
+                require(actual["CFBundleIconName"] == "AppIcon", "unexpected asset name")
+                catalog = directory / "Resources/Assets.car"
+                require(catalog.stat().st_size > 0, "empty asset catalog")
+                expected.add(catalog)
         require(actual["CFBundleShortVersionString"] == version, "component version mismatch")
         code[directory / "MacOS" / actual["CFBundleExecutable"]] = bundle
         expected.update((plist, directory / "_CodeSignature/CodeResources"))
@@ -133,7 +142,15 @@ def contents(tree, team):
             notice = directory / "Resources" / Path(name).name
             require(notice.read_bytes() == (ROOT / name).read_bytes(), "license or notice mismatch")
             expected.add(notice)
-    expected.add(app / "Contents/Resources/AppIcon.icns")
+    icon = app / "Contents/Resources/AppIcon.icns"
+    require(icon.read_bytes().startswith(b"icns"), "invalid fallback icon")
+    expected.add(icon)
+    for language in ("en", "zh-Hans"):
+        relative = Path(language + ".lproj") / "InfoPlist.strings"
+        localized = app / "Contents/Resources" / relative
+        require(localized.read_bytes() == (ROOT / "Sources/Settings" / relative).read_bytes(),
+                "localized application name mismatch")
+        expected.add(localized)
     expected.update(code)
     files = set()
     for path in tree.rglob("*"):

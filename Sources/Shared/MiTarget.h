@@ -3,6 +3,7 @@
 // Match only explicit display transports, exact names and an optional local UID.
 // The caller runs discovery on a control thread. This code never starts I/O.
 #pragma once
+#include "AudioLimits.h"
 #include "TargetConfig.h"
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -29,6 +30,11 @@ struct Candidate {
     std::string name;
     std::string uid;
 };
+
+inline bool supportedBuffer(AudioDeviceID device) {
+    UInt32 frames = 0;
+    return read(device, kAudioDevicePropertyBufferFrameSize, frames) && supportedOutputFrames(frames);
+}
 
 inline bool allowedTransport(UInt32 actual, Transport selected) {
     return (actual == kAudioDeviceTransportTypeHDMI &&

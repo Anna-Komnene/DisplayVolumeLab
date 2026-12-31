@@ -12,15 +12,28 @@ esac
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] ||
     die '需要 Apple 芯片的 Mac。请使用原生终端，关闭 Rosetta 后重试。'
 [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || die '需要 macOS 15 或更新版本。'
-printf '%s\n' 'Display Volume Lab · 0.7.0' '1/4  检查 Xcode 和本机开发签名'
+printf '%s\n' 'Display Volume · 0.7.0' '1/4  检查 Xcode 和本机开发签名'
 xcodebuild -version >/dev/null 2>&1 &&
     xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 ||
     die '请安装并打开完整版 Xcode，完成初始设置后再试。'
-if [ -z "${DVL_IDENTITY:-}" ]; then
-    n=$(security find-identity -v -p codesigning | awk '/"Apple Development:/{n++} END{print n+0}')
-    [ "$n" -ne 0 ] || die '没有可用的 Apple Development 身份。请在 Xcode 的 Accounts 中配置本机开发证书。仅测试源码可运行 ./build.sh。'
-    [ "$n" -eq 1 ] || die '有多个开发签名。请在终端用 DVL_IDENTITY 指定要使用的 Apple Development 身份。'
-fi
+# Resolve a full certificate name or fingerprint once. Never print identities.
+identity=$(security find-identity -v -p codesigning | awk '
+    BEGIN { wanted = ENVIRON["DVL_IDENTITY"] }
+    $1 ~ /^[0-9]+[)]$/ && length($2) == 40 && $2 ~ /^[[:xdigit:]]+$/ {
+        split($0, parts, /"/)
+        name = parts[2]
+        if (name !~ /^Apple Development:/) next
+        if (wanted != "" && wanted != "Apple Development" &&
+            wanted != name && toupper(wanted) != toupper($2)) next
+        matchID = $2
+        count++
+    }
+    END { if (count > 1) print "multiple"; else if (count == 1) print matchID }
+')
+case "$identity" in
+    "") die '没有匹配的有效 Apple Development 身份。请检查 Xcode 的 Accounts 和 DVL_IDENTITY。仅测试源码可运行 ./build.sh。' ;;
+    multiple) die '有多个匹配的开发签名。请用 DVL_IDENTITY 指定证书全名或完整 SHA-1 指纹。' ;;
+esac
 if [ "${1:-}" = --check ]; then
     echo '环境检查通过。尚未构建或安装。'
     exit 0
@@ -28,7 +41,7 @@ fi
 if [ -z "${1:-}" ]; then
     printf '%s\n' '这会编译并用本机身份签名，然后打开 macOS 安装器。' \
         '安装器将写入设置应用、音频驱动、转发服务及登录接管工具。所有本机用户都会受影响。' \
-        '安装后请保存工作并重新启动 Mac，再打开“显示器音量”。'
+        '安装后请保存工作并重新启动 Mac，再打开“Display Volume”。'
     printf '继续构建并打开安装器？ [y/N] '
     read -r answer || exit 0
     case "$answer" in y|Y|yes|YES) ;; *) echo '已取消。'; exit 0;; esac
@@ -42,7 +55,7 @@ fi
 out=$(head -n 1 "$scratch/build.log")
 [ -d "$out/root" ] || die '未找到完整的构建结果。'
 echo '3/4  验证开发签名和驱动加载'
-./Scripts/sign.sh "$out" "${DVL_IDENTITY:-Apple Development}"
+./Scripts/sign.sh "$out" "$identity"
 echo '4/4  制作本机安装包'
 ./Scripts/package.sh "$out"
 pkg="$out/DisplayVolumeLab-0.7.0.pkg"

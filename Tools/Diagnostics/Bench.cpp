@@ -103,7 +103,7 @@ struct Snapshot {
             name.remove_prefix(name.rfind('/') + 1);
             if (name != "RelayService" && name != "DisplayWatch" && name != "RelayWorker")
                 return;
-        } else if (name == "/Applications/Display Volume Lab.app/Contents/MacOS/DisplayVolumeSettings")
+        } else if (name == "/Applications/Display Volume.app/Contents/MacOS/DisplayVolumeSettings")
             name = "Settings";
         else
             return;

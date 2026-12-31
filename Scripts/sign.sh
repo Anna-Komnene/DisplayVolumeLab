@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 out="$1"
 identity="${2:?Pass a local code signing identity}"
 root="$out/root"
-app="$root/Applications/Display Volume Lab.app"
+app="$root/Applications/Display Volume.app"
 base="$root/Library/Application Support/DisplayVolumeLab"
 drv="$root/Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver"
 if [ -d "$drv" ]; then mv "$drv" "$out/standalone-test.driver"; fi

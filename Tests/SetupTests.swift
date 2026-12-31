@@ -35,10 +35,23 @@ enum Test {
         legacy.nativeVolume = nil
         legacy.volumeSupport = nil
         let unsupported = state([native, unknown, legacy])
+        precondition(unsupported.uniqueDisplay(key: native.key)?.supportsSystemVolume == true)
+        precondition(unsupported.uniqueDisplay(key: legacy.key)?.supportsSystemVolume == false)
+        precondition(unsupported.uniqueDisplay(key: nil) == nil)
+        precondition(state([native, display(99, key: native.key)]).uniqueDisplay(key: native.key) == nil)
+        precondition(state([display(0)]).uniqueDisplay(key: "screen-0") == nil)
         precondition(unsupported.eligible.isEmpty && !fresh.mayApply(to: unsupported))
         precondition(SetupPlan(state([native, other])).selected == other.key)
         let initial = state([old], ready: false)
         let decoded = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(initial))
+        precondition(decoded.preferencesUnavailable == nil && decoded.outputError == nil)
+        var unavailable = initial
+        unavailable.preferencesUnavailable = true
+        unavailable.outputError = -4004
+        let failure = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(unavailable))
+        precondition(failure.preferencesUnavailable == true && failure.outputError == -4004)
+        precondition(failure.eligible.isEmpty && !SetupPlan(failure).canSave)
+        precondition(!SetupPlan(initial).mayApply(to: failure))
         let first = SetupPlan(decoded)
         // Older snapshots omit ultra entirely. Distinguish that from an
         // incorrectly typed field and keep the buffer independent of startup.
@@ -69,6 +82,12 @@ enum Test {
         precondition(!first.mayApply(to: state([other])))
         precondition(!first.mayApply(to: state([old], saved: true)))
         let multiple = state([old, other])
+        let reordered = display(800, true, key: old.key)
+        let renamed = state([other, reordered])
+        precondition(old.label(in: multiple, unnamed: "") == reordered.label(in: renamed, unnamed: ""))
+        precondition(old.label(in: multiple, unnamed: "") != other.label(in: multiple, unnamed: ""))
+        precondition(renamed.displayOrder.map(\.key) == multiple.displayOrder.map(\.key))
+        precondition(renamed.displayOrder[0].label(in: renamed, unnamed: "") == "Example (1)")
         var pick = SetupPlan(multiple)
         precondition(pick.selected.isEmpty && !pick.canSave)
         pick.selected = other.key
@@ -122,7 +141,19 @@ enum Test {
         precondition(custom.preset.cap == 20 && !custom.preset.ultra && !custom.changesTarget)
         custom.selected = profiled.key
         precondition(custom.preset.cap == 70 && custom.preset.policy == 2 && custom.preset.ultra)
+        var submitted = old
+        submitted.cap = 20
+        custom.selected = old.key
+        let savedFirst = state([submitted, profiled], saved: true)
+        var remaining = SetupPlan(savedFirst, keeping: custom, committedKey: old.key)
+        precondition(remaining.ready && !remaining.edited && remaining.hasEdits)
+        remaining.selected = profiled.key
+        precondition(remaining.preset.cap == 70 && remaining.edited)
         profiled.cap = 35
+        let simultaneous = state([submitted, profiled], saved: true)
+        let reconciled = SetupPlan(simultaneous, keeping: custom, committedKey: old.key)
+        precondition(reconciled.ready && !reconciled.hasEdits)
+        custom.selected = profiled.key
         let conflict = state([old, profiled], saved: true)
         precondition(!custom.mayApply(to: conflict))
         precondition(SetupPlan(conflict, keeping: custom).selected.isEmpty)
