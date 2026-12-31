@@ -1,18 +1,45 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
-# Installed binaries are system-owned. Persist only the local display choice
-# and buffer preference inside the audio service account's private directory.
+# Validate the new payload before stopping any registered jobs. Never restart
+# the system audio daemon or delete existing profiles during installation.
 set -eu
-[ "$3" = "/" ] || exit 1
+[ "$3" = / ] && [ "$(/usr/bin/id -u)" = 0 ] || exit 1
+lock=/private/var/run/local.displayvolumelab.maintenance
+[ ! -L "$lock" ] && [ -d "$lock" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$lock")" = 0:700 ] &&
+    [ ! -e "$lock/uninstall" ] && [ ! -L "$lock/install" ] && [ -f "$lock/install" ] || exit 1
+pending=''
+finish() {
+    rc=$?
+    set +e
+    # If interrupted between bootout and bootstrap, make a best effort to
+    # recover only the job we stopped. Preserve the original failure status.
+    if [ -n "$pending" ] && ! /bin/launchctl print "$pending" >/dev/null 2>&1; then
+        /bin/launchctl bootstrap "$domain" "$definition"
+    fi
+    /bin/rm -f "$lock/install"
+    /bin/rmdir "$lock"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 folder='/Library/Application Support/DisplayVolumeLab'
 plist=/Library/LaunchDaemons/local.displayvolumelab.Relay.plist
+route=/Library/LaunchAgents/local.displayvolumelab.Route.plist
+observer=/Library/LaunchAgents/local.displayvolumelab.Install.plist
+[ ! -L "$folder" ] && [ "$(/usr/bin/stat -f %u "$folder")" = 0 ] || exit 1
 /usr/bin/codesign --verify --strict "$folder/RelayService"
+/usr/bin/codesign --verify --strict "$folder/DisplayWatch"
 /usr/bin/codesign --verify --strict /Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver
 /usr/bin/codesign --verify --deep --strict -R '=identifier "local.displayvolumelab.Settings"' '/Applications/Display Volume.app'
 [ ! -L "$folder/State" ] || exit 1
 /usr/bin/install -d -o _coreaudiod -g _coreaudiod -m 0700 "$folder/State"
-/usr/sbin/chown root:wheel "$plist"
-/bin/chmod 644 "$plist"
+for job in "$plist" "$route" "$observer"; do
+    [ ! -L "$job" ] && [ -f "$job" ] && [ "$(/usr/bin/stat -f %u "$job")" = 0 ] || exit 1
+    name=${job##*/}
+    [ "$(/usr/bin/plutil -extract Label raw "$job")" = "${name%.plist}" ] || exit 1
+    /usr/sbin/chown root:wheel "$job"
+    /bin/chmod 644 "$job"
+done
 # bootout may return before launchd has released the previous registration.
 # Wait for removal and allow transient bootstrap errors during an upgrade.
 register_job() {
@@ -21,6 +48,7 @@ register_job() {
     definition=$3
     service="$domain/$label"
     if /bin/launchctl print "$service" >/dev/null 2>&1; then
+        pending=$service
         /bin/launchctl bootout "$service" || {
             if /bin/launchctl print "$service" >/dev/null 2>&1; then return 1; fi
         }
@@ -35,17 +63,19 @@ register_job() {
     for delay in 0 0.25 0.5 1 2; do
         /bin/sleep "$delay"
         /bin/launchctl bootstrap "$domain" "$definition" || :
-        if /bin/launchctl print "$service" >/dev/null 2>&1; then return 0; fi
+        if /bin/launchctl print "$service" >/dev/null 2>&1; then
+            pending=''
+            return 0
+        fi
     done
     echo "Failed to register $service" >&2
     return 1
 }
-register_job system local.displayvolumelab.Relay "$plist"
-route=/Library/LaunchAgents/local.displayvolumelab.Route.plist
-/usr/bin/codesign --verify --strict "$folder/DisplayWatch"
-/usr/sbin/chown root:wheel "$route"
-/bin/chmod 644 "$route"
 uid=$(/usr/bin/stat -f %u /dev/console)
+if [ "$uid" -ge 500 ] && /bin/launchctl print "gui/$uid" >/dev/null 2>&1; then
+    register_job "gui/$uid" local.displayvolumelab.Install "$observer"
+fi
+register_job system local.displayvolumelab.Relay "$plist"
 if [ "$uid" -ge 500 ] && /bin/launchctl print "gui/$uid" >/dev/null 2>&1; then
     register_job "gui/$uid" local.displayvolumelab.Route "$route"
 fi

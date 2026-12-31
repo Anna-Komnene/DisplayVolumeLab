@@ -15,7 +15,7 @@ int main() {
     assert(r && size >= sizeof(Channel));
     auto *reader = static_cast<Channel *>(r);
     receiver::shared = reader;
-    assert(reader->magic == 0x444c0700 && !reader->profile && !reader->routeEpoch);
+    assert(reader->magic == 0x444c0900 && !reader->profile && !reader->routeEpoch);
     // A concurrent persistence read may decline a busy snapshot but must not
     // mix the gain, mute, or balance from different profile generations.
     GainSnapshot a{41, .125f, .25f, .5f, 1.f, true};
@@ -82,7 +82,7 @@ int main() {
         w->store(signal.data(), 128);
     assert(w->queued() == limit && w->dropped.load() == 51200 - limit);
     auto s = w->status(true);
-    assert(CFStringFind(s, CFSTR("version=0.8.0"), 0).location != kCFNotFound);
+    assert(CFStringFind(s, CFSTR("version=1.0.0"), 0).location != kCFNotFound);
     assert(CFStringFind(s, CFSTR("routeEpoch=123456"), 0).location != kCFNotFound);
     CFRelease(s);
     receiver::shared = nullptr;

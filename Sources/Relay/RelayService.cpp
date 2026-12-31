@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume 0.8. Client HAL calls live in this unprivileged process.
+// Display Volume 0.9. Client HAL calls live in this unprivileged process.
 // The control queue owns the device lifecycle, preferences and XPC connections.
 #include "Receiver.h"
 #include <notify.h>
@@ -38,6 +38,7 @@ UInt64 stopAt = 0, retryAt = 0, dryAtStart = 0;
 uid_t halUser = uid_t(-1);
 bool fallback = false, busy = false;
 ReserveRecovery recovery;
+BufferRecovery<setup::maxProfiles> bufferRecovery;
 dispatch_source_t watchdog;
 UInt64 routeUntil = 0, parkToken = 0, scanSerial = 0, sleepSerial = 0;
 bool manualPark = false, defaultRoute = false;
@@ -48,7 +49,7 @@ bool routeObserverReady = false;
 bool ultra() {
     return activeProfile < profiles.entries.size() && profiles.entries[activeProfile].ultra;
 }
-UInt64 lastBusyCheck = 0, fallbackSince = 0;
+UInt64 lastBusyCheck = 0;
 unsigned consecutive = 0;
 AudioDeviceID monitored = 0;
 AudioStreamID stream = 0;
@@ -414,7 +415,7 @@ void halt(bool drained = false) {
         receiver::reset();
     }
     arm(false);
-    standby = {};
+    standby.close(drained);
     checkRouteAt = stopAt = lastPaceCheck = 0;
     retryAt = 0;
 }
@@ -597,8 +598,7 @@ void start() {
     busy = !mi::read(target, kAudioDevicePropertyDeviceIsRunningSomewhere, other) || other;
     lastBusyCheck = now();
     consecutive = 0;
-    if (fallback && fallbackSince && now() - fallbackSince > ms(60000))
-        fallback = false;
+    fallback = bufferRecovery.useFallback(config.uid, config.mode, lastBusyCheck / ms(1));
     receiver::reset();
     tuneFailed = false;
     shared->error = 0;
@@ -607,6 +607,9 @@ void start() {
     tune(fallback && config.mode == 128 ? 256 : config.mode);
     const auto tuned = now();
     shared->setupUS = UInt32(AudioConvertHostTimeToNanos(tuned - began) / 1000);
+    shared->mixerUS = shared->startUS = shared->callbackUS = shared->initialFrames = 0;
+    shared->firstOutputUS = -1;
+    shared->startTime = 0;
     OSStatus err = AudioDeviceCreateIOProcID(target, receiver::render, nullptr, &proc);
     const auto created = now();
     shared->createUS = UInt32(AudioConvertHostTimeToNanos(created - tuned) / 1000);
@@ -617,8 +620,7 @@ void start() {
         const auto opening = now();
         receiver::lastCallback = opening;
         shared->startTime = opening;
-        shared->createUS = UInt32(AudioConvertHostTimeToNanos(opening - tuned) / 1000);
-        shared->callbackUS = shared->initialFrames = 0;
+        shared->mixerUS = UInt32(AudioConvertHostTimeToNanos(opening - created) / 1000);
         receiver::gStartupUntil.store(UINT64_MAX, std::memory_order_release);
         err = AudioDeviceStart(target, proc);
         const auto opened = now();
@@ -687,15 +689,19 @@ void updatePlayback() {
                 arm(true);
             return;
         }
-        if (proc && shared->dry.load() > dryAtStart && shared->applied == 128 && !fallback) {
+        if (proc && config.mode == 128 && shared->dry.load() > dryAtStart &&
+            shared->applied == 128 && !fallback) {
             // Keep the extra safety block enabled and step up once. Never
             // take over buffers which have since been changed by another client.
             fallback = true;
-            fallbackSince = now();
-            if (exclusiveOutput(target))
+            if (exclusiveOutput(target)) {
+                if (shared->lastDryQuantum == 128 && shared->lastDryWidth == 128)
+                    bufferRecovery.underrun(config.uid, now() / ms(1));
                 tune(256);
-            else
+            } else {
                 busy = true;
+                consecutive = 0;
+            }
         }
         if (proc && recovery.observe(shared->dry.load(), shared->rendered.load(), shared->protect.load(),
                                      !shared->prime.load(), shared->width.load(), shared->actual.load(),
@@ -708,7 +714,7 @@ void updatePlayback() {
     } else {
         if (standby.playing || paceDevice || witness)
             leaveMixer();
-        standby.stop(millis, shared->write.load());
+        standby.stop(millis, shared->write.load(), proc ? shared->callbackUS.load() : 0);
         // Never resolve the default role while Core Audio bootstraps its
         // plug-in list. Normal playback and tail drainage need no role read.
         const bool wantStandby = standby.hold(millis, true, ultra());

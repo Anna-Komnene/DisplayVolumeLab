@@ -23,6 +23,8 @@ struct SinkState {
     UInt64 epoch = ~UInt64(0);
     UInt64 sessionStart = 0;
     float gain[2] = {};
+    float targetGain[2] = {};
+    UInt32 rampLeft[2] = {};
     bool validGain = false;
     UInt32 countDown = 0, probeIn = 0;
     UInt32 resumeFrames = 0, coldFrames = 0;
@@ -100,6 +102,15 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     }
     UInt64 pos = gReadPosition.load(std::memory_order_acquire);
     const UInt64 end = gWritePosition.load(std::memory_order_acquire);
+#ifdef DVL_RECEIVER
+    // No audio can be skipped: the bound includes the full last non-silent
+    // write, and we keep the filter's left wing as well. A concurrent write
+    // can only raise the bound, causing a conservative regular render.
+    const auto lastSignal = shared->nonSilentEnd.load(std::memory_order_relaxed);
+    const bool silent = !lastSignal || pos >= lastSignal + timing::radius;
+#else
+    constexpr bool silent = false;
+#endif
     UInt32 available = UInt32(std::min<UInt64>(end > pos ? end - pos : 0, kMaxQueuedFrames));
     bool draining = !running && gDrainDeadline.load(std::memory_order_acquire) != 0;
     const UInt32 writeBlock = gWriteBlock.load(std::memory_order_relaxed);
@@ -167,6 +178,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         return 0;
     }
     int slip = 0;
+    UInt32 gapAt = frames;
     UInt32 removed = 0;
     unsigned fraction = gSink.fraction, step = 0;
     const int window = std::min(128, int(frames / 2));
@@ -259,7 +271,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
         // digital zero at the head of an oversized queue, never a nonzero sample.
         if (!gSink.resumeFrames && excess > 0 &&
             (priming || lead > spare + int(writeBlock) + margin || gSink.spareTicks >= 16)) {
-            UInt32 zeros = 0;
+            UInt32 zeros = silent ? UInt32(excess) : 0;
             while (zeros < UInt32(excess) && digitalZero(frameAt(pos + zeros)))
                 ++zeros;
             // A single exact zero can be an ordinary zero crossing.
@@ -292,11 +304,22 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
             if (!gSink.countDown && (gSink.late >= 4 || gSink.spareTicks >= 16) && excess >= minEdit) {
                 // Whole cycles can be removed without changing pitch. If the
                 // two channels disagree, refuse the splice even under load.
-                if (!gSink.probeIn && !fraction) {
+                // Small gaps contained entirely inside one callback never
+                // reach the head trim above. Only borrow their exact-zero
+                // middle under sustained deep backlog, preserving both edges.
+                if (!fraction && !protectedMode && !unstable && !removed && excess > 1536 &&
+                    gSink.late >= 4 && !silent) {
+                    slip = timing::interiorSilence(pos, frames, gapAt);
+                }
+                if (slip) {
+                    gSilentRemoved.fetch_add(slip, std::memory_order_relaxed);
+                } else if (!gSink.probeIn && !fraction && !silent) {
                     slip = timing::repeatLength(pos + fadeStart, int(available - fadeStart), excess);
                     gSink.probeIn = std::max(1, 768 / quantum);
                 }
-                if (slip) {
+                if (gapAt < frames) {
+                    gSink.probeIn = 0;
+                } else if (slip) {
                     gSink.probeIn = 0;
                     // A period is often longer than one callback. Pay for it
                     // across multiple blocks instead of jumping on every one.
@@ -311,7 +334,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
                         step = 0;
                     slip = int((fraction + frames * step) / timing::phases);
                 }
-                if (slip)
+                if (slip && gapAt == frames)
                     gCompressed.fetch_add(slip, std::memory_order_relaxed);
             } else if (gSink.early >= 3) {
                 // The guard adds a reserve, but a faster sink would eventually
@@ -348,11 +371,22 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
     const bool muted = gMute.load(std::memory_order_relaxed);
     const float desired[2] = {muted ? 0.f : gVolumeLeft.load(std::memory_order_relaxed),
                               muted ? 0.f : gVolumeRight.load(std::memory_order_relaxed)};
-    // Short gain ramp for slider changes only. Mute and zero must silence immediately.
-    const auto rampFrames = std::min(96u, count);
-    const bool ramp = gSink.validGain && count > 0 && !muted && desired[0] > 0 && desired[1] > 0 &&
-                      (gSink.gain[0] != desired[0] || gSink.gain[1] != desired[1]);
-    if (muted || (desired[0] == 0 && desired[1] == 0)) {
+    // Smooth a change for 2 ms of rendered audio, independent of the device
+    // quantum and the other channel. Retarget from the last rendered gain.
+    // A zero target always silences that channel immediately.
+    float delta[2]{};
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        if (!gSink.validGain || desired[ch] == 0 || desired[ch] == gSink.gain[ch]) {
+            gSink.rampLeft[ch] = 0;
+        } else if (desired[ch] != gSink.targetGain[ch]) {
+            gSink.rampLeft[ch] = 96;
+        }
+        gSink.targetGain[ch] = desired[ch];
+        if (gSink.rampLeft[ch])
+            delta[ch] = (desired[ch] - gSink.gain[ch]) / float(gSink.rampLeft[ch]);
+    }
+    const bool ramp = gSink.rampLeft[0] || gSink.rampLeft[1];
+    if (silent || muted || (desired[0] == 0 && desired[1] == 0)) {
         std::memset(output, 0, count * kBytesPerFrame);
     } else if (!slip && !ramp && !glide) {
         for (UInt32 i = 0; i < count; ++i) {
@@ -369,7 +403,7 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
                 else if (i < count - timing::radius)
                     offset = fraction * (count - timing::radius - i) / (count - timing::radius);
             }
-            UInt64 source = pos + i;
+            UInt64 source = pos + i + (i >= gapAt ? UInt32(slip) : 0);
             if (slip < 0) {
                 // Reach an integer offset before the right-hand filter wing
                 // would run out of published input.
@@ -379,13 +413,13 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
                 source -= unsigned(-slip);
             }
             auto f = timing::interpolate(source + offset / timing::phases, offset % timing::phases);
-            auto q = (!glide && slip > 0 && i >= fadeStart) ? frameAt(pos + i + slip) : f;
+            auto q = (gapAt == frames && !glide && slip > 0 && i >= fadeStart) ? frameAt(pos + i + slip) : f;
             float u = std::clamp((float(i) - float(fadeStart)) / float(std::max(1, window - 1)), 0.f, 1.f);
             float mix = u * u * (3.f - 2.f * u);
             for (unsigned ch = 0; ch < 2; ch++) {
                 float gain = desired[ch];
-                if (ramp && i < rampFrames)
-                    gain = gSink.gain[ch] + (gain - gSink.gain[ch]) * float(i + 1) / float(rampFrames);
+                if (i + 1 < gSink.rampLeft[ch])
+                    gain = gSink.gain[ch] + delta[ch] * float(i + 1);
                 float a = channel(f, ch);
                 output[i * 2 + ch] = (a + mix * (channel(q, ch) - a)) * gain;
             }
@@ -409,8 +443,10 @@ UInt32 FetchFrames(Float32 *output, UInt32 frames) {
             }
         }
     }
-    gSink.gain[0] = desired[0];
-    gSink.gain[1] = desired[1];
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        gSink.rampLeft[ch] -= std::min(count, gSink.rampLeft[ch]);
+        gSink.gain[ch] = gSink.rampLeft[ch] ? gSink.gain[ch] + delta[ch] * count : desired[ch];
+    }
     gSink.validGain = count > 0;
     gSink.first = false;
     if (count < frames) {

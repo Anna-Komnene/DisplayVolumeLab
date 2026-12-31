@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// One user-session invocation per attachment. No audio stream or persistent
-// observer. A notifyd event only wakes us; the system relay must authorize the
-// current physical ID exactly once. This also covers launch at user login.
+// The routing job runs once per attachment and on login. A separate mode
+// waits for the installed app to move without starting any Core Audio client.
+#include "InstallWatch.h"
+#include <pwd.h>
 #include "ClientTarget.h"
 #include "Routing.h"
 #include "NativeVolume.h"
@@ -81,7 +82,7 @@ Pair online() {
     if (!v)
         return {};
     const auto status = "," + mi::stringProperty(v, 'stat') + ",";
-    if (status.find(",version=0.8.0,") == std::string::npos ||
+    if (status.find(",version=1.0.0,") == std::string::npos ||
         status.find(",published=yes,") == std::string::npos ||
         status.find(",available=yes,") == std::string::npos)
         return {};
@@ -193,8 +194,31 @@ int agent() {
     return 0;
 }
 } // namespace
+extern "C" int DVLConfirmRemoval(int bundle, int binary);
+static install::Paths installedPaths() {
+    auto pw = getpwuid(getuid());
+    return {install::app, install::watcher, install::maintenance,
+            pw && pw->pw_dir ? std::string(pw->pw_dir) + "/.Trash" : ""};
+}
+extern "C" bool DVLInTrash(int bundle, int binary, bool authorized) {
+    return foreground() && install::trashed(bundle, binary, installedPaths(), authorized);
+}
 int main(int argc, const char **argv) {
     std::string_view mode = argc == 2 ? argv[1] : "";
+    if (mode == "--observe-install") {
+        if (geteuid() < 500 || getuid() != geteuid()) return 1;
+        return install::observe(installedPaths(), 0, 6s, [](int bundle, int binary) {
+            if (!DVLInTrash(bundle, binary, false) || !DVLConfirmRemoval(bundle, binary))
+                return false;
+            // Our own LaunchAgent must outlive the authorization and rollback.
+            // The plist is gone. Deregister this session last.
+            if (install::missing(install::watcher)) {
+                auto job = "gui/" + std::to_string(getuid()) + "/local.displayvolumelab.Install";
+                execl("/bin/launchctl", "launchctl", "bootout", job.c_str(), nullptr);
+            }
+            return true;
+        });
+    }
     if (mode == "--agent")
         return agent();
     if (mode == "--check" || argc == 1)

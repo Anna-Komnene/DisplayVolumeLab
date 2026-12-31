@@ -61,6 +61,11 @@ inline UInt64 AdvanceReadPositionAtLeast(UInt64 target) { return shared->advance
 #undef gSilentRemoved
 #undef gCompressed
 #undef gStretched
+inline void clearDiagnostics(Channel *s) {
+    s->measuredAt = 0;
+    s->wait = s->lead = -1;
+    s->peakOut = 0.f;
+}
 inline void reset() {
     invalidOutput.store(false, std::memory_order_relaxed);
     gStartupUntil.store(0, std::memory_order_relaxed);
@@ -70,10 +75,8 @@ inline void reset() {
         shared->prime = true;
         shared->protect = false;
         shared->actual = 0;
-        shared->wait = -1;
-        shared->lead = -1;
+        clearDiagnostics(shared);
         shared->phase = -1;
-        shared->peakOut = 0;
     }
 }
 inline std::atomic<UInt64> lastCallback{0};
@@ -109,6 +112,47 @@ inline UInt32 stereoFrames(const AudioBufferList *out) {
     }
     return 0;
 }
+inline float outputPeak(const AudioBufferList *out, UInt32 n) {
+    float peak = 0;
+    // Either one interleaved buffer or two mono buffers. Bound each scan to
+    // the rendered block even if a malformed list advertises extra space.
+    for (UInt32 index = 0; index < out->mNumberBuffers; ++index) {
+        const auto &buffer = out->mBuffers[index];
+        if (!buffer.mData)
+            continue;
+        const float *p = static_cast<const float *>(buffer.mData);
+        const unsigned length = std::min<unsigned>(buffer.mDataByteSize / sizeof(float), n * 2);
+        peak = std::max(peak, peakMagnitude(p, length));
+    }
+    return peak;
+}
+inline void recordDiagnostics(Channel *s, UInt64 now, const AudioTimeStamp *future, UInt32 n, UInt64 pos,
+                              UInt64 rendered, float peak) {
+    if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
+        s->lead = int(AudioConvertHostTimeToNanos(future->mHostTime - now) / 1000);
+    else
+        s->lead = -1;
+    const auto end = s->read.load();
+    if (end >= pos + n && end <= pos + n + (n + 127) / 128 &&
+        s->rendered.load() == rendered + n) {
+        // Include the small extra advance during fractional catch-up. Exclude
+        // pruning and whole-cycle edits where a linear estimate is misleading.
+        UInt64 elapsed = 0;
+        unsigned valid = 0;
+        for (unsigned j = 0; j < 4; j++) {
+            auto stamp = s->stamp[((pos + (2 * j + 1) * (end - pos) / 8) & link04::mask) / Channel::group].load(
+                std::memory_order_relaxed);
+            if (stamp && now > stamp) {
+                elapsed += now - stamp;
+                ++valid;
+            }
+        }
+        s->wait = valid ? int(AudioConvertHostTimeToNanos(elapsed / valid) / 1000) : -1;
+    } else
+        s->wait = -1;
+    s->peakOut = peak;
+    s->measuredAt.store(now, std::memory_order_release);
+}
 inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *, const AudioTimeStamp *,
                        AudioBufferList *out, const AudioTimeStamp *future, void *) {
     auto now = AudioGetCurrentHostTime();
@@ -120,8 +164,7 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
                 std::memset(out->mBuffers[i].mData, 0, out->mBuffers[i].mDataByteSize);
         if (s && !invalidOutput.load(std::memory_order_relaxed)) {
             s->actual = n;
-            s->peakOut = 0.f;
-            s->wait = s->lead = -1;
+            clearDiagnostics(s);
             s->error = kAudioDeviceUnsupportedFormatError;
             invalidOutput.store(true, std::memory_order_release);
         }
@@ -142,51 +185,36 @@ inline OSStatus render(AudioObjectID, const AudioTimeStamp *, const AudioBufferL
         if (s->actual.load(std::memory_order_relaxed) != n)
             s->actual = n;
         if (!gWarmStart.load(std::memory_order_relaxed) || !s->prime.load(std::memory_order_relaxed) ||
-            s->peakOut.load(std::memory_order_relaxed) != 0.f || s->wait.load(std::memory_order_relaxed) != -1) {
-            s->wait = s->lead = -1;
-            s->peakOut = 0.f;
+            s->measuredAt.load(std::memory_order_relaxed)) {
+            clearDiagnostics(s);
             s->prime = true;
             gWarmStart = true;
         }
         return noErr;
     }
     s->actual = n;
-    if (future && (future->mFlags & kAudioTimeStampHostTimeValid) && future->mHostTime > now)
-        s->lead = int(AudioConvertHostTimeToNanos(future->mHostTime - now) / 1000);
-    else
-        s->lead = -1;
-    const auto pos = s->read.load(), rendered = s->rendered.load();
+    const bool measuring = now < s->diagnosticsUntil.load(std::memory_order_relaxed);
+    const auto started = s->firstOutputUS.load(std::memory_order_relaxed) < 0
+                             ? s->startTime.load(std::memory_order_relaxed)
+                             : 0;
+    const auto pos = measuring || started ? s->read.load(std::memory_order_relaxed) : 0;
+    const auto rendered = measuring ? s->rendered.load(std::memory_order_relaxed) : 0;
     FillOutputBufferList(out, n);
-    const auto end = s->read.load();
-    if (end >= pos + n && end <= pos + n + (n + 127) / 128 &&
-        s->rendered.load() == rendered + n) {
-        // Include the small extra advance during fractional catch-up. Exclude
-        // pruning and whole-cycle edits where a linear estimate is misleading.
-        UInt64 elapsed = 0;
-        unsigned valid = 0;
-        for (unsigned j = 0; j < 4; j++) {
-            auto stamp = s->stamp[((pos + (2 * j + 1) * (end - pos) / 8) & link04::mask) / Channel::group].load(
-                std::memory_order_relaxed);
-            if (stamp && now > stamp) {
-                elapsed += now - stamp;
-                ++valid;
-            }
-        }
-        s->wait = valid ? int(AudioConvertHostTimeToNanos(elapsed / valid) / 1000) : -1;
-    } else
-        s->wait = -1;
-    float peak = 0;
-    // Either one interleaved buffer or two mono buffers. Bound each scan to
-    // the rendered block even if a malformed list advertises extra space.
-    for (UInt32 index = 0; index < out->mNumberBuffers; ++index) {
-        const auto &buffer = out->mBuffers[index];
-        if (!buffer.mData)
-            continue;
-        const float *p = static_cast<const float *>(buffer.mData);
-        const unsigned length = std::min<unsigned>(buffer.mDataByteSize / sizeof(float), n * 2);
-        peak = std::max(peak, peakMagnitude(p, length));
+    // Check the rendered samples (after mute and gain), including filter tails.
+    // The first output is captured even if nobody was polling during startup.
+    const auto signal = started ? s->nonSilentEnd.load(std::memory_order_relaxed) : 0;
+    const bool candidate = signal && pos < signal + timing::radius &&
+                           (gSink.targetGain[0] != 0.f || gSink.targetGain[1] != 0.f);
+    if (measuring || candidate) {
+        const auto peak = outputPeak(out, n);
+        if (started && now >= started && peak > 0)
+            s->firstOutputUS.store(SInt64(AudioConvertHostTimeToNanos(now - started) / 1000),
+                                   std::memory_order_relaxed);
+        if (measuring)
+            recordDiagnostics(s, now, future, n, pos, rendered, peak);
     }
-    s->peakOut = peak;
+    if (!measuring && s->measuredAt.load(std::memory_order_relaxed))
+        clearDiagnostics(s);
     if (!s->running.load() && !s->queued()) {
         s->prime = true;
         gWarmStart = true;

@@ -120,6 +120,7 @@ void jitter(unsigned quantum, unsigned phase, int ppm, unsigned deviation) {
     Stream x;
     unsigned next = 0;
     UInt32 state = 234617654;
+    x.s.diagnosticsUntil = UINT64_MAX;
     bool started = false;
     for (unsigned k = 0; k < 12000; ++k) {
         state = 1664525u * state + 1013904223u;

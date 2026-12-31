@@ -75,6 +75,13 @@ Version 0.8.0 renames the settings app to Display Volume and adds a layered
 fader icon, display-specific settings, live volume checks, and safer handling
 of output changes, profile storage and audio buffers.
 
+Version 0.9.0 smooths stereo gain changes, reduces processing of digital
+silence, samples detailed diagnostics on demand and adjusts standby and
+buffer recovery using display timing and recent underruns.
+
+Version 1.0.0 adds installation checks, event-driven Trash handling in
+DisplayWatch, and authorized removal with output restoration and rollback.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

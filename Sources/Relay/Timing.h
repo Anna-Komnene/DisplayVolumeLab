@@ -42,6 +42,30 @@ inline UInt64 interpolate(UInt64 pos, unsigned phase) {
     return pack(left, right); // Preserve float headroom before software gain.
 }
 
+// Look for an isolated gap between two nonzero frames in this block only.
+// Leave at least 3/4 of its duration and both edges. Longer gaps spanning
+// callbacks remain the responsibility of the regular queue-head trim.
+inline int interiorSilence(UInt64 pos, UInt32 frames, UInt32 &at) {
+    constexpr UInt32 stride = 32;
+    for (UInt32 probe = stride; probe + 1 < frames; probe += stride) {
+        if (!digitalZero(frameAt(pos + probe)))
+            continue;
+        UInt32 first = probe, last = probe + 1;
+        while (first && digitalZero(frameAt(pos + first - 1)))
+            --first;
+        while (last < frames && digitalZero(frameAt(pos + last)))
+            ++last;
+        const auto length = last - first;
+        if (first && last < frames && length >= stride) {
+            const auto skip = length / 4;
+            at = first + (length - skip) / 2;
+            return int(skip);
+        }
+        probe = last - 1;
+    }
+    return 0;
+}
+
 // Screen candidate periods with sparse probes, then verify *every* sample
 // including the entire interval to be removed. Never jump over a transient
 // just because its two endpoints happen to match. Test each channel separately.

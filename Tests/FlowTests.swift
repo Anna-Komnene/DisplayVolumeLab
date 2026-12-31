@@ -24,7 +24,9 @@ private actor FakeSetup: SetupIO {
     private var holdNextRead = false
     private var level: Float = 0.25
     private var events: [String] = []
-    private var driverReady = false
+    private var driverReady = true
+    private var previousVersion = false
+    private var versionChecks = 0
     private var canUse: Bool
     private var playing: Bool
     private var support = "fixed"
@@ -36,7 +38,10 @@ private actor FakeSetup: SetupIO {
          mode: Mode = .normal) {
         self.ids = ids
         self.mode = mode
-        if mode == .waitForDriver { saved = ids.first.map { String($0) } }
+        if mode == .waitForDriver {
+            saved = ids.first.map { String($0) }
+            driverReady = false
+        }
         if mode == .headphones { previous = "AirPods Pro" }
         self.canUse = compatible
         self.playing = playing
@@ -44,6 +49,7 @@ private actor FakeSetup: SetupIO {
 
     func list() async throws -> Snapshot {
         sequence += 1
+        if mode == .waitForDriver && sequence == 2 { driverReady = true }
         let devices = ids.map { id in
             let key = String(id) + keySuffix
             let preset = presets[key] ?? DisplayPreset()
@@ -73,6 +79,17 @@ private actor FakeSetup: SetupIO {
         if mode == .changeOutput { previous = "Headphones" }
     }
     func wake() async { events.append("wake"); driverReady = true }
+    func needsDriverRestart() async -> Bool {
+        versionChecks += 1
+        return previousVersion
+    }
+    func driver(ready: Bool, previous: Bool = false) {
+        driverReady = ready
+        previousVersion = previous
+    }
+    func expectChecks(_ reads: UInt32, _ checks: Int) {
+        precondition(sequence == reads && versionChecks == checks)
+    }
     func current() async -> OutputRoute {
         let route = OutputRoute(isActive: active, canRestore: active && restorable,
                                 currentName: active ? "Display Volume Lab" : previous,
@@ -232,10 +249,44 @@ private actor FakeSetup: SetupIO {
         await replaced.expect([])
         precondition(stale.error != nil && !stale.active)
 
+        // A sleeping or incompatible plug-in should never cause an output
+        // change or a background poll. Skip retries without a compatible display.
+        let empty = FakeSetup([])
+        await empty.driver(ready: false)
+        let emptyScreen = SetupModel(io: empty)
+        await emptyScreen.reload()
+        await empty.expectChecks(1, 0)
+        precondition(emptyScreen.error == nil)
+        let install = FakeSetup()
+        await install.driver(ready: false)
+        let installing = SetupModel(io: install, text: AppText(chinese: true))
+        await installing.reload()
+        await install.expectChecks(2, 1)
+        precondition(installing.error?.contains("重新检测") == true && !installing.canContinue)
+        await install.driver(ready: true, previous: true)
+        await installing.reload()
+        precondition(installing.error?.contains("重启 Mac") == true && !installing.canSaveOnly)
+        await installing.proceed()
+        await install.expect([])
+        await install.driver(ready: true)
+        await installing.reload()
+        await installing.reload(automatic: true)
+        await install.expectChecks(5, 3)
+        precondition(installing.error == nil && installing.canContinue)
+        await install.driver(ready: true, previous: true)
+        await installing.proceed()
+        await install.expect(["save 42 128 1 true 100"])
+        precondition(installing.error?.contains("重启 Mac") == true && !installing.active)
+        precondition(!installing.canContinue && !installing.canSaveOnly)
+        print("PASS bounded startup retry, no-display start, stale driver and recovery.")
+
         let parked = FakeSetup(mode: .waitForDriver)
         let waking = SetupModel(io: parked)
         await waking.reload()
-        precondition(waking.canContinue && waking.plan?.ready == false)
+        await parked.expectChecks(2, 1)
+        await parked.expect([])
+        precondition(waking.canContinue && waking.plan?.ready == true)
+        await parked.driver(ready: false)
         await waking.proceed()
         await parked.expect(["wake", "activate 42"])
         precondition(waking.plan?.ready == true && waking.active)

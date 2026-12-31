@@ -5,6 +5,33 @@
 #include <cstdio>
 int main(){
     using namespace link04;
+    BufferRecovery<2> history;
+    assert(!history.useFallback("A", 128, 0));
+    history.underrun("A", 0);
+    history.underrun("A", 40000);
+    assert(history.useFallback("A", 128, 59999));
+    assert(!history.useFallback("A", 128, 60000));
+    assert(!history.useFallback("B", 128, 1000));
+    history.underrun("B", 50000);
+    uint64_t now = 60000;
+    for (uint64_t delay : {120000, 240000, 300000, 300000}) {
+        history.underrun("A", now);
+        assert(!history.useFallback("A", 0, now));
+        assert(!history.useFallback("A", 256, now));
+        now += delay;
+        assert(history.useFallback("A", 128, now - 1));
+        assert(!history.useFallback("A", 128, now));
+    }
+    now += 900000;
+    history.underrun("A", now);
+    history.underrun("C", now + 1);
+    assert(history.useFallback("A", 128, now + 2));
+    assert(!history.useFallback("A", 128, now + 60000));
+    assert(history.useFallback("C", 128, now + 60000));
+    history.underrun("B", now + 2);
+    assert(!history.useFallback("A", 128, now + 3));
+    assert(history.useFallback("B", 128, now + 3));
+    assert(history.useFallback("C", 128, now + 3));
     ReserveRecovery policy;
     uint64_t done=0;
     auto op=[&](unsigned dry,bool ready=true,unsigned size=256){

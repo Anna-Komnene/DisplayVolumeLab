@@ -11,8 +11,10 @@
 namespace setup {
 // Versions with the expected diagnostic field names and counters.
 inline constexpr bool diagnosticVersion(std::string_view version) {
-    return version.size() >= 5 && version.starts_with("0.") && version[2] >= '4' &&
-           version[2] <= '8' && version[3] == '.' &&
+    if (version.size() < 5 || version[3] != '.')
+        return false;
+    const bool legacy = version.starts_with("0.") && version[2] >= '4' && version[2] <= '9';
+    return (legacy || version.starts_with("1.0.")) &&
            version.find_first_not_of("0123456789", 4) == std::string_view::npos;
 }
 

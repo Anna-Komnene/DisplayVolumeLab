@@ -76,15 +76,22 @@ struct DisplayMatch {
 // The relay's object number is meaningful only when checking the driver's
 // status. A new attach or target change invalidates the previous undo record.
 struct RouteSession: Equatable {
+    static let driverVersion: Substring = "1.0.0"
     let relayID: UInt32
     let epoch: UInt64
+    static func mismatchedVersion(_ status: String) -> Bool {
+        let versions = status.split(separator: ",").filter { $0.hasPrefix("version=") }
+        guard versions.count == 1 else { return false }
+        let version = versions[0].dropFirst("version=".count)
+        return !version.isEmpty && version != driverVersion
+    }
     init?(_ status: String) {
         let fields = status.split(separator: ",")
         func value(_ prefix: String) -> Substring? {
             let items = fields.filter { $0.hasPrefix(prefix) }
             return items.count == 1 ? items[0].dropFirst(prefix.count) : nil
         }
-        guard value("version=") == "0.8.0", value("published=") == "yes", value("available=") == "yes",
+        guard value("version=") == Self.driverVersion, value("published=") == "yes", value("available=") == "yes",
               let target = value("targetID="), let relayID = UInt32(target), relayID != 0,
               let generation = value("routeEpoch="), let epoch = UInt64(generation), epoch != 0 else { return nil }
         self.relayID = relayID
@@ -144,7 +151,14 @@ struct OutputRoute: Sendable {
     var relayID: UInt32? = nil
 
     static let virtualUID = "local.displayvolumelab.Audio.Device"
-    private static let operation = NSLock()
+    static let operation = NSLock()
+
+    static func needsDriverRestart() -> Bool {
+        guard let id = HAL.lookup(virtualUID), id != 0,
+              HAL.resolvedUID(id) == virtualUID,
+              let status = HAL.string(id, 0x73746174) else { return false }
+        return RouteSession.mismatchedVersion(status)
+    }
 
     static func read(challenge: String = "") -> Self {
         let current = HAL.role(.main)
@@ -295,7 +309,7 @@ struct RouteChange {
     }
 }
 
-private enum HAL {
+enum HAL {
     static let system = AudioObjectID(kAudioObjectSystemObject)
     static let output = kAudioObjectPropertyScopeOutput
     static let global = kAudioObjectPropertyScopeGlobal

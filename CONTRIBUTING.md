@@ -2,7 +2,7 @@
 
 [项目首页](README.md) · [English overview](docs/README.en.md) · [安装与排障](docs/SETUP.md) · [性能测量](docs/PERFORMANCE.md)
 
-只想在 Mac 上调节显示器音量，请[下载 0.8.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
+只想在 Mac 上调节显示器音量，请[下载 1.0.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
 
 在装有完整版 Xcode 的 Apple Silicon Mac 上运行 `./build.sh`。第一行打印临时构建目录。构建会运行 C++ 和 Swift 离线测试，生成可检查的驱动、设置应用和服务目录。无需开发签名、管理员权限或外接屏幕。
 
@@ -37,7 +37,8 @@ flowchart LR
 | 主窗口、设备设置和音量通知 | [DisplayViews.swift](Sources/Settings/DisplayViews.swift) · [VolumeObserver.swift](Sources/Settings/VolumeObserver.swift) | [RenderSetup.swift](Tests/RenderSetup.swift) · [VolumeObserverTests.swift](Tests/VolumeObserverTests.swift) |
 | 应用图标 | 用 Icon Composer 打开 [AppIcon.icon](Sources/Settings/AppIcon.icon/) | 检查浅色和深色外观，同步更新旧版工具链和文档共用的 [AppIcon.png](Sources/Settings/AppIcon.png) |
 | 原生音量识别与目标筛选 | [NativeVolume.h](Sources/Shared/NativeVolume.h) · [VolumeCheck.cpp](Sources/Settings/VolumeCheck.cpp) | [NativeVolumeTests.cpp](Tests/NativeVolumeTests.cpp) · [EligibilityTests.cpp](Tests/EligibilityTests.cpp) |
-| 手动检查更新与卸载 | [Maintenance.swift](Sources/Settings/Maintenance.swift) | [MaintenanceTests.swift](Tests/MaintenanceTests.swift) |
+| 手动检查更新与卸载 | [Maintenance.swift](Sources/Settings/Maintenance.swift) · [Removal.swift](Sources/Settings/Removal.swift) · [RemovalRoute.swift](Sources/Settings/RemovalRoute.swift) | [MaintenanceTests.swift](Tests/MaintenanceTests.swift) · [RemovalRouteTests.swift](Tests/RemovalRouteTests.swift) |
+| 安装、升级与移到废纸篓 | [安装脚本](Packaging/Installer/) · [InstallWatch.h](Sources/CLI/InstallWatch.h) · [DisplayWatch.cpp](Sources/CLI/DisplayWatch.cpp) | [InstallCheck.sh](Tests/InstallCheck.sh) · [InstallWatchTests.cpp](Tests/InstallWatchTests.cpp) |
 | 多屏选择、音量上限与旧偏好迁移 | [Profiles.h](Sources/Shared/Profiles.h) · [Preferences.h](Sources/Shared/Preferences.h) | [ProfileTests.cpp](Tests/ProfileTests.cpp) · [PreferenceTests.cpp](Tests/PreferenceTests.cpp) |
 | 自动接管、耳机保护与撤销 | [DisplayWatch.cpp](Sources/CLI/DisplayWatch.cpp) · [Routing.h](Sources/Shared/Routing.h) · [OutputRoute.swift](Sources/Settings/OutputRoute.swift) | [RoutePolicyTests.cpp](Tests/RoutePolicyTests.cpp) · [OutputRouteTests.swift](Tests/OutputRouteTests.swift) |
 | 本机工具、签名和安装 | [Tools](Tools/) · [Scripts](Scripts/) · [Packaging](Packaging/) | `./Setup.command --check` 和本地 `--package-only` |
@@ -75,6 +76,12 @@ xcrun swiftc -target arm64-apple-macosx15.0 -D SETUP_PREVIEW -parse-as-library \
   Sources/Settings/*.swift Tests/RenderSetup.swift -o "$preview/RenderSetup"
 "$preview/RenderSetup" Sources/Settings/AppIcon.png "$preview/windows"
 ```
+
+## 验证安装与卸载
+
+登录任务以 `--observe-install` 参数单独运行 `DisplayWatch`。空闲时进程阻塞在 `kevent`，只等已安装的应用目录和观察程序本身发生变化。普通移动、同名替换和安装期间的变化都不应弹窗。只有原应用进入当前前台用户的本机废纸篓，才等待约 6 秒并再次检查。此时才启动卸载界面并检查声音输出。
+
+先用 `./build.sh` 检查临时目录中的重命名、撤销、安装互斥、取消授权和失败回滚。真机验收时，分别验证移入后立即放回、弹窗出现后放回、取消授权和正在播放时重试。观察进程的 CPU 时间、唤醒次数和物理内存占用应单独测量。完整移除与重装请在专用测试机上验证，包括声音和提示音去向、保留或清除预设，以及重启后系统的设备列表。
 
 ## 构建分发包
 

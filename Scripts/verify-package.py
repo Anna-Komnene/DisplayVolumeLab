@@ -99,16 +99,19 @@ def contents(tree, team):
     refs = [(ref.get("id"), ref.get("version"), ref.text.strip())
             for ref in dist.findall("pkg-ref") if ref.text and ref.text.strip()]
     require(refs == [(PACKAGE_ID, version, "#" + COMPONENT)], "distribution component mismatch")
+    require(dist.find(f"pkg-ref[@id='{PACKAGE_ID}']/must-close/app[@id='local.displayvolumelab.Settings']")
+            is not None, "missing application close check")
     expected = {tree / "Distribution", component / "PackageInfo", component / "Bom"}
     for language in ("en", "zh-Hans"):
         for page in ("Welcome.html", "Conclusion.html"):
             expected.add(tree / "Resources" / (language + ".lproj") / page)
-    post = component / "Scripts/postinstall"
-    require(info.find("scripts/postinstall[@file='./postinstall']") is not None and
-            os.access(post, os.X_OK) and post.read_bytes() == (ROOT / "Packaging/Installer/postinstall").read_bytes(),
-            "unexpected postinstall")
-    expected.add(post)
-    for folder, label in (("LaunchAgents", "Route"), ("LaunchDaemons", "Relay")):
+    for name in ("preinstall", "postinstall"):
+        script = component / "Scripts" / name
+        require(info.find(f"scripts/{name}[@file='./{name}']") is not None and
+                os.access(script, os.X_OK) and script.read_bytes() == (ROOT / "Packaging/Installer" / name).read_bytes(),
+                f"unexpected {name}")
+        expected.add(script)
+    for folder, label in (("LaunchAgents", "Route"), ("LaunchAgents", "Install"), ("LaunchDaemons", "Relay")):
         job = payload / "Library" / folder / f"local.displayvolumelab.{label}.plist"
         require(job.read_bytes() == (ROOT / "Packaging" / job.name).read_bytes(), "launchd definition changed")
         expected.add(job)
@@ -127,6 +130,10 @@ def contents(tree, team):
         for key in ("CFBundleIdentifier", "CFBundleExecutable", "CFBundleVersion", "CFBundleShortVersionString"):
             require(actual[key] == original[key], f"{source} {key} mismatch")
         if bundle == app:
+            require(actual.get("DVLReleaseChannel") == original.get("DVLReleaseChannel"),
+                    "release channel mismatch")
+            if team is not None:
+                require("DVLReleaseChannel" not in actual, "expected a stable release")
             require(actual["CFBundleName"] == actual["CFBundleDisplayName"] == app.stem,
                     "application name mismatch")
             require(actual["CFBundleIconFile"] == "AppIcon", "missing fallback icon reference")

@@ -4,7 +4,7 @@
 
 [返回首页](../README.md) · [English](README.en.md) · [开发指南](../CONTRIBUTING.md)
 
-**当前稳定版 0.8.0**　[下载 Apple 芯片版安装包](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg) · [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg.sha256) · [版本说明](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.8.0)
+**当前稳定版 1.0.0**　[下载 Apple 芯片版安装包](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg) · [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg.sha256) · [版本说明](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v1.0.0)
 
 ## 先确认是否适合
 
@@ -15,23 +15,23 @@
 
 ## 安装正式版
 
-0.8.0 正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。安装无需 Xcode 或开发者账号。
+1.0.0 正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。安装无需 Xcode 或开发者账号。
 
-1. 下载 [DisplayVolume-0.8.0-arm64.pkg](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg)。可在安装器中查看签名。若要核对文件完整性，请按下方步骤校验。
+1. 下载 [DisplayVolume-1.0.0-arm64.pkg](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg)。可在安装器中查看签名。若要核对文件完整性，请按下方步骤校验。
 2. 暂停播放并保存工作。升级时请先退出应用。双击安装包，按 macOS 提示进行管理员验证。升级时声音可能短暂中断。
-3. 安装完成后**手动重启 Mac**，再按[首次打开](#首次打开)设置显示器音量。
+3. 允许 Display Volume 在后台运行。安装后按[首次打开](#首次打开)设置显示器音量。如果应用提示重启，请保存工作并重启 Mac。
 
 <details>
 <summary><b>如何核对下载文件？</b></summary>
 
-将 [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg.sha256) 与安装包放在同一目录，保留原文件名。在该目录打开终端并运行下列命令。
+将 [SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v1.0.0/DisplayVolume-1.0.0-arm64.pkg.sha256) 与安装包放在同一目录，保留原文件名。在该目录打开终端并运行下列命令。
 
 ```sh
-shasum -a 256 -c DisplayVolume-0.8.0-arm64.pkg.sha256
-pkgutil --check-signature DisplayVolume-0.8.0-arm64.pkg
+shasum -a 256 -c DisplayVolume-1.0.0-arm64.pkg.sha256
+pkgutil --check-signature DisplayVolume-1.0.0-arm64.pkg
 ```
 
-校验结果应为 `OK`，签名信息应包含受信任的 Developer ID Installer 证书。如果校验失败或签名异常，请停止安装，从[正式发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.8.0)重新下载。请保留 macOS 安全保护。
+校验结果应为 `OK`，签名信息应包含受信任的 Developer ID Installer 证书。如果校验失败或签名异常，请停止安装，从[正式发布页](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v1.0.0)重新下载。请保留 macOS 安全保护。
 </details>
 
 ## 首次打开
@@ -94,7 +94,7 @@ pkgutil --check-signature DisplayVolume-0.8.0-arm64.pkg
 
 **没有显示器或格式不兼容。** 检查线缆、扩展坞和显示器是否支持音频，在「音频 MIDI 设置」中确认有对应输出及 48,000 Hz 双声道格式。两台同名屏幕可分开接入，帮助确认目标。重新连接后编号可能变化。
 
-**提示驱动未就绪。** 确认安装了同版本的应用、驱动和服务，允许后台项目运行，重启后点「重新检测」。本机加载探针通过也无法保证系统音频进程接受该签名。
+**显示器音频尚未就绪。** 确认 Display Volume 的后台项目已开启。可在「系统设置」中搜索「登录项」。回到应用点「重新检测」，仍未就绪时请重启 Mac。若问题依旧，请重新安装完整安装包。
 
 **无法保存。** 停止使用虚拟输出的应用再试。部分游戏和浏览器暂停画面后仍会发送静音。如果设备或设置在操作中途发生变化，请重新选择屏幕。
 
@@ -110,7 +110,7 @@ pkgutil --check-signature DisplayVolume-0.8.0-arm64.pkg
 
 在 **Display Volume → 检查更新…** 中查看是否有新版本。有更新时，点「打开发布页」下载完整安装包。应用只在你点按时查询 GitHub，不会自动下载或安装。
 
-升级时会保留已保存的显示器预设。请按[安装正式版](#安装正式版)的步骤更新应用、音频驱动和服务，安装后重启 Mac。
+升级时无需卸载旧版。退出应用，按[安装正式版](#安装正式版)的步骤更新即可。安装器会保留已保存的显示器设置。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -118,6 +118,7 @@ pkgutil --check-signature DisplayVolume-0.8.0-arm64.pkg
 | `/Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver` | 提供虚拟输出「Display Volume Lab」 |
 | `/Library/LaunchDaemons/local.displayvolumelab.Relay.plist` | 注册系统级转发服务 |
 | `/Library/LaunchAgents/local.displayvolumelab.Route.plist` | 在前台用户会话中切换输出 |
+| `/Library/LaunchAgents/local.displayvolumelab.Install.plist` | 在应用移到废纸篓时询问是否移除驱动和后台服务 |
 | `/Library/Application Support/DisplayVolumeLab` | 后台服务、诊断工具和显示器预设 `State/profiles-v1` |
 
 ## 本机检查
@@ -133,11 +134,17 @@ cd "/Library/Application Support/DisplayVolumeLab"
 
 ## 卸载
 
-1. 停止播放。在「系统设置 → 声音」中，将**声音输出和提示音**都切换到其他设备。退出仍占用虚拟输出的播放器，等待音频释放。
-2. 打开应用，从屏幕顶部的应用菜单选择 **卸载 Display Volume…**。确认「卸载」，按系统提示进行管理员授权。此操作影响本机所有用户。
-3. 卸载会保留 `/Library/Application Support/DisplayVolumeLab/State` 中的配置，并将应用、驱动、启动项和服务工具移到同级的 `Uninstalled.*` 备份目录。看到「已卸载」后保存工作，**手动重启 Mac**，让系统卸载仍在内存中的驱动。
+1. 暂停播放，退出 Display Volume。把「应用程序」里的 **Display Volume** 拖进废纸篓，先别清空。
+2. 等约 6 秒。如果提示要切换声音或提示音，请确认目标设备。点「移除」，按 macOS 提示完成管理员授权。
+3. 如果「系统设置 → 声音」仍列出「Display Volume Lab」，请保存工作并重启 Mac。
 
-若提示「请先切换输出」，请再次检查提示音与当前播放应用。若提示「未能完成卸载」，请检查管理员权限和安装路径。组件不完整时可重新安装同一版本再试。单独把应用移到废纸篓会留下驱动和服务。
+这会为这台 Mac 上的所有用户移除音频驱动和后台服务。默认保留显示器设置。若勾选「同时删除已保存的显示器设置」，其他用户也会失去这些设置。
+
+**想撤销？** 确认前在废纸篓里选中应用，选择「放回」，提示会自动关闭。若点了「取消」，驱动和服务仍会保留，应用会留在废纸篓里。要继续使用，请将应用放回。
+
+**没有出现提示？** 移到废纸篓后的提示需要后台项目运行。也可以放回应用并打开，从屏幕顶部的 **Display Volume** 菜单选择 **卸载 Display Volume…**。若已清空废纸篓，请重新安装后从菜单卸载。
+
+**提示暂时无法移除？** 停止播放，必要时退出播放器。若无法自动切换，请在「系统设置 → 声音」中将声音输出和提示音切换到其他设备，再点「重试」。
 
 ## 从源码安装
 
@@ -145,7 +152,7 @@ cd "/Library/Application Support/DisplayVolumeLab"
 
 1. 运行 `./Setup.command --check` 检查本机开发签名。若有多个身份，请在本机用 `DVL_IDENTITY` 指定 Apple Development 身份。切勿在反馈中粘贴身份信息。
 2. 以普通用户身份运行 `./Setup.command`。它会编译组件、运行离线测试、签名、检查驱动能否载入，最后打开 macOS 安装器。如果只需要生成本机安装包，运行 `./Setup.command --package-only`。
-3. 通过系统安装器完成管理员验证。安装后保存工作并手动重启，再按[首次打开](#首次打开)启用。开发构建未经公证，请保留 Gatekeeper 和系统完整性保护。
+3. 先暂停播放并退出旧版应用，通过系统安装器完成管理员验证。安装后打开 Display Volume，按[首次打开](#首次打开)启用。若应用提示需要重新启动，请保存工作并重启 Mac。开发构建未经公证，请保留 Gatekeeper 和系统完整性保护。
 
 ## 开发构建与隐私
 

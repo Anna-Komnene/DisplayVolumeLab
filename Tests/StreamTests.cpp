@@ -62,6 +62,7 @@ int main() {
     }
     ch.running = 1;
     ch.lead = 22;
+    ch.requestDiagnostics();
     for (auto *layout : {separate, &pair}) {
         put(frames);
         auto pos = ch.read.load();

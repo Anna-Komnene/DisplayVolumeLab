@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume 0.8. Standalone Core Audio diagnostics.
+// Display Volume 0.9. Standalone Core Audio diagnostics.
 // report is read-only. test sends a tiny nonzero pattern only to the virtual
 // output. controls temporarily lowers only its software volume and tests mute.
 // gain checks the relay peak while running that same low-level pattern.
@@ -95,6 +95,8 @@ struct Status {
         auto r = std::from_chars(value.data(), end, x);
         return r.ec == std::errc{} && r.ptr == end ? x : -1;
     }
+    // Earlier drivers measured continuously and have no freshness field.
+    bool measured() const { return field("diagnosticsReady") != "0"; }
     bool online() const {
         return setup::diagnosticVersion(field("version")) && field("available") == "yes" &&
                field("published") == "yes";
@@ -173,7 +175,7 @@ double samplePeak(AudioDeviceID v, AudioDeviceID h, const char *stage) {
         if (!s.ready() || s.display() != h || s.number("running") != 1)
             return -1;
         auto read = s.number("read");
-        if (read <= previous)
+        if (!s.measured() || read <= previous)
             continue;
         previous = read;
         auto raw = std::string(s.field("outPeak"));
@@ -341,7 +343,7 @@ bool measure(AudioDeviceID v, AudioDeviceID h, milliseconds period) {
             break;
         }
         auto read = s.number("read");
-        if (s.ready()) {
+        if (s.ready() && s.measured()) {
             ready++;
             if (read < 0 || lastRead != read) {
                 wait.add(s.number("waitUS"), 1000.);
@@ -415,7 +417,11 @@ bool run(AudioDeviceID v, AudioDeviceID h, milliseconds period, bool restart, bo
     if (readyMS >= 0 && !cancel)
         std::this_thread::sleep_for(restart ? 150ms : 550ms);
     bool ok = readyMS >= 0 && !cancel && (gain ? controls(v, h, true) == 0 : measure(v, h, period));
-    delta("session_delta", before, Status(v));
+    Status last(v);
+    if (!last.field("firstOutputUS").empty())
+        std::printf("last_physical_start mixer_us=%lld first_nonzero_callback_us=%lld\n",
+                    last.number("mixerUS"), last.number("firstOutputUS"));
+    delta("session_delta", before, last);
     auto stop = AudioDeviceStop(v, proc);
     auto destroy = AudioDeviceDestroyIOProcID(v, proc);
     std::printf("callbacks=%llu frames=%llu stop=%d destroy=%d\n", stream.calls.load(), stream.frames.load(),
@@ -450,6 +456,10 @@ int main(int argc, char **argv) {
     Route route;
     auto v = virtualDevice();
     Status s(v);
+    if (op == "report" && s.ready() && !s.measured()) {
+        std::this_thread::sleep_for(50ms);
+        s = Status(v);
+    }
     report(v, s);
     if (!v || !s.online())
         return 2;

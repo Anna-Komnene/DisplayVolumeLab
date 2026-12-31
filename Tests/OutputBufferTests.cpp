@@ -17,6 +17,7 @@ int main() {
     std::array<float, 8192> output{};
     AudioBufferList b{1, {{2, 128 * 8, output.data()}}};
     auto normal = [&] {
+        ch.requestDiagnostics();
         ch.store(input.data(), 128);
         ch.time = AudioGetCurrentHostTime() - AudioConvertNanosToHostTime(1500000);
         assert(render(0, nullptr, nullptr, nullptr, &b, nullptr, nullptr) == noErr);

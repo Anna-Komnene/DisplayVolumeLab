@@ -40,8 +40,8 @@ if [ "${1:-}" = --check ]; then
 fi
 if [ -z "${1:-}" ]; then
     printf '%s\n' '这会编译并用本机身份签名，然后打开 macOS 安装器。' \
-        '安装器将写入设置应用、音频驱动、转发服务及登录接管工具。所有本机用户都会受影响。' \
-        '安装后请保存工作并重新启动 Mac，再打开“Display Volume”。'
+        '安装的应用、音频驱动和后台服务由这台 Mac 的所有用户共用。' \
+        '请暂停播放并退出旧版。安装后打开 Display Volume，若有提示再重启 Mac。'
     printf '继续构建并打开安装器？ [y/N] '
     read -r answer || exit 0
     case "$answer" in y|Y|yes|YES) ;; *) echo '已取消。'; exit 0;; esac
@@ -61,8 +61,9 @@ echo '4/4  制作本机安装包'
 version=$(plutil -extract CFBundleShortVersionString raw "$out/root/Applications/Display Volume.app/Contents/Info.plist")
 pkg="$out/DisplayVolume-$version.pkg"
 [ -s "$pkg" ] || die '未生成安装包。'
+echo '此开发构建未经公证，请保留 macOS 安全保护。'
 echo "本机安装包 $pkg"
 if [ "${1:-}" != --package-only ]; then
-    echo '请在系统安装器中核对操作。此开发构建未经公证，请保留 macOS 安全保护。'
+    echo '请在系统安装器中核对操作。'
     open "$pkg"
 fi

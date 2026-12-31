@@ -20,6 +20,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          for script in ./*.sh Scripts/*.sh Setup.command Packaging/Installer/postinstall; do sh -n "$script"; done
+          for script in ./*.sh Scripts/*.sh Setup.command Packaging/Installer/preinstall Packaging/Installer/postinstall; do sh -n "$script"; done
           DVL_BUILD_PARENT="$RUNNER_TEMP" ./build.sh | tee "$RUNNER_TEMP/build.log"
           ./Scripts/distribute.sh "$(head -n 1 "$RUNNER_TEMP/build.log")" --rehearsal

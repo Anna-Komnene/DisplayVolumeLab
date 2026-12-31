@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Installer.app asks the user to quit first. Also guard command-line installs,
+# other logged-in sessions, and an app reopened during authorization.
+set -eu
+[ "$3" = / ] && [ "$(/usr/bin/id -u)" = 0 ] || exit 1
+if /usr/bin/pgrep -f '^/Applications/Display Volume( Lab)?\.app/Contents/MacOS/DisplayVolumeSettings( |$)' >/dev/null; then
+    echo 'Please quit Display Volume before installing the update.' >&2
+    exit 1
+else
+    [ "$?" = 1 ] || exit 1
+fi
+
+folder='/Library/Application Support/DisplayVolumeLab'
+for path in '/Applications/Display Volume.app' /Library/Audio/Plug-Ins/HAL/DisplayVolumeLab.driver \
+    /Library/LaunchDaemons/local.displayvolumelab.Relay.plist \
+    /Library/LaunchAgents/local.displayvolumelab.Route.plist \
+    /Library/LaunchAgents/local.displayvolumelab.Install.plist \
+    "$folder" "$folder/State" "$folder/RelayService" "$folder/DisplayWatch" "$folder/measure05" "$folder/bench05"; do
+    [ ! -L "$path" ] || exit 1
+done
+
+# Keep the interlock across payload extraction. Installer serializes packages.
+# If a previous extraction never reached postinstall, a fresh package install
+# may reuse only an installer-owned marker. Never take over a removal lock.
+lock=/private/var/run/local.displayvolumelab.maintenance
+umask 077
+if /bin/mkdir -m 700 "$lock" 2>/dev/null; then
+    : > "$lock/install" || { /bin/rmdir "$lock"; exit 1; }
+else
+    [ ! -L "$lock" ] && [ -d "$lock" ] && [ "$(/usr/bin/stat -f '%u:%Lp' "$lock")" = 0:700 ] &&
+        [ ! -e "$lock/uninstall" ] && [ ! -L "$lock/install" ] && [ -f "$lock/install" ] || {
+        echo 'Display Volume is being removed. Try again when it finishes.' >&2
+        exit 1
+    }
+fi

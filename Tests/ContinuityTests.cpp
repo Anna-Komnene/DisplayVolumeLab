@@ -34,6 +34,7 @@ int main() {
     receiver::reset();
     w->storeGain({1, .5f, .25f, 1.f, .5f, false});
     w->running = 1;
+    w->diagnosticsUntil = UINT64_MAX;
     std::array<float, 2*n> in, expected, audio;
     AudioBufferList buffers{1, {{2, sizeof(audio), audio.data()}}};
     auto ticks = [](UInt64 frame) {

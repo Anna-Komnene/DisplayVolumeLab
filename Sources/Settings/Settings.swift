@@ -12,6 +12,15 @@ struct AppText {
     func callAsFunction(_ zh: String, _ en: String) -> String { chinese ? zh : en }
 
     func describe(_ error: Error) -> String {
+        if let issue = error as? InstallationIssue {
+            switch issue {
+            case .previousVersion:
+                return self("重启 Mac 以完成 Display Volume 更新。", "Restart your Mac to finish updating Display Volume.")
+            case .notReady:
+                return self("显示器音频尚未就绪。请重新检测，仍未就绪时请重启 Mac。",
+                            "Display audio isn’t ready. Check again. If it’s still unavailable, restart your Mac.")
+            }
+        }
         let reason = error.localizedDescription
         // Older helpers return Chinese diagnostics. Keep actionable failures
         // visible without sending people to internal component names.
@@ -30,6 +39,10 @@ struct AppText {
         }
         return reason.replacingOccurrences(of: "刷新", with: "重新检测")
     }
+}
+
+private enum InstallationIssue: Error {
+    case previousVersion, notReady
 }
 
 private struct SettingsError: LocalizedError {
@@ -96,6 +109,7 @@ private enum Control {
 
 protocol SetupIO: Sendable {
     func list() async throws -> Snapshot
+    func needsDriverRestart() async -> Bool
     func save(_ key: String, _ preset: DisplayPreset) async throws
     func wake() async
     func current() async -> OutputRoute
@@ -105,6 +119,9 @@ protocol SetupIO: Sendable {
 
 private struct SystemIO: SetupIO {
     func list() async throws -> Snapshot { try await Control.list() }
+    func needsDriverRestart() async -> Bool {
+        await Task.detached { OutputRoute.needsDriverRestart() }.value
+    }
     func save(_ key: String, _ preset: DisplayPreset) async throws {
         _ = try await Control.run(preset.arguments(for: key))
     }
@@ -365,7 +382,18 @@ final class SetupModel: ObservableObject {
         defer { finish() }
         if !automatic || route == nil { error = nil; note = "" }
         do {
-            let state = try await readSnapshot()
+            var state = try await readSnapshot()
+            // A list request already wakes a parked HAL. Give it one bounded
+            // retry on launch or manual refresh, never on each volume step.
+            let checkInstall = !automatic || route == nil
+            if checkInstall && !state.driverReady && !state.eligible.isEmpty {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await readSnapshot()
+            }
+            if (checkInstall || plan?.snapshot.saved?.key != state.saved?.key) && !state.eligible.isEmpty {
+                if await io.needsDriverRestart() { throw InstallationIssue.previousVersion }
+                if !state.driverReady { throw InstallationIssue.notReady }
+            }
             let newRoute = await io.current()
             if state.saved?.key != plan?.snapshot.saved?.key || !sameOutput(newRoute) || (state.outputError ?? 0) != 0 {
                 stopCheck()
@@ -566,9 +594,9 @@ final class SetupModel: ObservableObject {
                 route = current
                 return
             }
-            guard fresh.driverReady, fresh.canResolveTarget else {
-                throw SettingsError(text("请检查连接。首次安装后请重启 Mac。", "Check the connection. Restart your Mac after installing."))
-            }
+            // A first-time save may have just published an older, still-loaded driver.
+            if await io.needsDriverRestart() { throw InstallationIssue.previousVersion }
+            guard fresh.driverReady, fresh.canResolveTarget else { throw InstallationIssue.notReady }
             let before = await io.current()
             guard sameOutput(before) else {
                 throw SettingsError(text("系统输出已变化，请确认后再切换。", "Sound output changed. Check before switching."))
@@ -586,7 +614,9 @@ final class SetupModel: ObservableObject {
             }
             verified = false
         } catch {
-            if route != nil { route = await io.current() }
+            if error is InstallationIssue {
+                route = nil
+            } else if route != nil { route = await io.current() }
             self.error = (written ? text("设置已写入。", "Settings written. ") : "") + text.describe(error)
         }
     }
@@ -690,13 +720,24 @@ struct DisplayVolumeApp: App {
         }
         .windowResizability(.contentSize)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button(model.text("关于 Display Volume", "About Display Volume")) {
+                    let info = Bundle.main.infoDictionary
+                    if let version = info?["CFBundleShortVersionString"] as? String,
+                       let channel = info?["DVLReleaseChannel"] as? String {
+                        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: "\(version) \(channel)"])
+                    } else {
+                        NSApp.orderFrontStandardAboutPanel(nil)
+                    }
+                }
+            }
             CommandGroup(replacing: .newItem) {
                 Button(model.text("重新检测", "Check Again")) { Task { await model.reload() } }
                     .disabled(model.busy).keyboardShortcut("r")
                 Button(model.text("保存设置", "Save Settings")) { Task { await model.saveOnly() } }
                     .disabled(!model.canSaveOnly).keyboardShortcut("s")
             }
-            MaintenanceCommands()
+            MaintenanceCommands(canUninstall: !model.busy && !model.needsConfirmation && model.switchRequest == nil)
         }
         Settings {
             DisplaySettingsView(model: model)

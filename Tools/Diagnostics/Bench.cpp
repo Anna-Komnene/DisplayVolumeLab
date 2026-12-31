@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume 0.8. Standalone diagnostics for the 0.4–0.8 stat ABI.
+// Display Volume 1.0. Standalone diagnostics for the 0.4–1.0 stat ABI.
 // No default device, volume, mute, sample rate or buffer property is written.
 // test opens only the virtual output. All other subcommands are read-only.
 // ps reports cumulative CPU time in centiseconds. The CPU window contains no
@@ -56,6 +56,8 @@ struct Status {
         return std::string_view(text).substr(i, text.find(',', i) - i);
     }
     long long n(const char *key) const { return integer(field(key)); }
+    // Earlier drivers measured continuously and have no freshness field.
+    bool measured() const { return field("diagnosticsReady") != "0"; }
     AudioDeviceID target() const {
         auto id = n("targetID");
         return id > 0 && id <= UINT32_MAX ? setup::diagnosticTarget(field("version"), AudioDeviceID(id)) : 0;
@@ -86,6 +88,20 @@ struct Process {
     std::string name;
     long long centis = -1, rssKiB = 0;
 };
+// Only for the final parked check, outside the CPU window. Request arguments
+// for a matching DisplayWatch PID only. An unknown mode cannot pass as idle.
+bool installObserver(int pid) {
+    if (pid <= 0)
+        return false;
+    char command[80]{}, line[256]{};
+    std::snprintf(command, sizeof(command), "/bin/ps -ww -p %d -o command=", pid);
+    FILE *ps = popen(command, "r");
+    if (!ps)
+        return false;
+    bool observer = std::fgets(line, sizeof(line), ps) &&
+                    std::string_view(line) == "/Library/Application Support/DisplayVolumeLab/DisplayWatch --observe-install\n";
+    return pclose(ps) == 0 && observer;
+}
 struct Snapshot {
     Clock::time_point t;
     std::map<int, Process> procs;
@@ -122,6 +138,13 @@ struct Snapshot {
                 return true;
         return false;
     }
+    bool audioJobsStopped(bool (*observer)(int) = installObserver) const {
+        for (const auto &[pid, p] : procs)
+            if (p.name == "RelayService" || p.name == "RelayWorker" ||
+                (p.name == "DisplayWatch" && !observer(pid)))
+                return false;
+        return true;
+    }
     bool take() {
         auto start = Clock::now();
         FILE *ps = popen("/bin/ps -Aww -o pid=,time=,rss=,comm=", "r");
@@ -145,10 +168,15 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing, b
         return parked || (h == s.target() && (playing ? s.ready() : s.idle()));
     };
     Status first(v);
+    const auto progressStart = Clock::now();
     if (!matches(first))
         return false;
     if (!parked)
         std::printf("cpu_begin%s\n", first.text.c_str());
+    // The stat read above enables detailed metering for 100 ms. Let it
+    // expire before taking the first process CPU snapshot.
+    if (playing && !first.field("diagnosticsReady").empty())
+        std::this_thread::sleep_for(110ms);
     Snapshot a, b;
     if (!a.take() || !a.has("HAL") || ((playing || warm) && !a.has("RelayService"))) {
         std::puts("CPU unavailable. Cannot identify the running driver or relay.");
@@ -159,6 +187,7 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing, b
         return false;
     auto elapsed = duration<double>(b.t - a.t).count();
     Status last(v);
+    const auto progressSeconds = duration<double>(Clock::now() - progressStart).count();
     if (!parked) {
         delta("cpu_delta", first, last);
         std::printf("cpu_end%s\n", last.text.c_str());
@@ -166,7 +195,7 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing, b
     auto frames = last.n("read") - first.n("read");
     // A stopped or stalled stream must not pass as an efficient playback run.
     bool steady = matches(last) && (parked || v == device()) &&
-                  (playing ? frames >= 0.98 * elapsed * 48000 && frames <= 1.02 * elapsed * 48000
+                  (playing ? frames >= 0.98 * progressSeconds * 48000 && frames <= 1.02 * progressSeconds * 48000
                            : frames == 0 && last.n("written") == first.n("written"));
     if (warm && (first.n("startUS") != last.n("startUS") ||
                  first.n("changes") != last.n("changes") || first.n("routeEpoch") != last.n("routeEpoch")))
@@ -203,7 +232,7 @@ bool cpuWindow(AudioDeviceID v, AudioDeviceID h, seconds period, bool playing, b
                 elapsed, total / 100., total / elapsed, count / elapsed, rss / 1024.);
     if (parked) {
         // A process-only check. The caller must verify the cable state.
-        bool quiet = !b.has("RelayService") && !b.has("RelayWorker") && !b.has("DisplayWatch");
+        bool quiet = b.audioJobsStopped();
         std::printf("helpers_absent=%d\n", quiet);
         return quiet;
     }
@@ -242,7 +271,7 @@ bool latencyWindow(AudioDeviceID v, AudioDeviceID h, seconds period) {
         ++polls;
         if (!s.online() || s.target() != h || s.n("read") < previous)
             return false;
-        if (s.ready() && s.n("read") > previous) {
+        if (s.ready() && s.measured() && s.n("read") > previous) {
             ++ready;
             wait.add(s.n("waitUS"));
             lead.add(s.n("leadUS"));
@@ -367,6 +396,10 @@ int main(int argc, char **argv) {
         return cpuWindow(0, 0, seconds(cpu), false) ? 0 : 4;
     auto v = device();
     Status initial(v);
+    if (op == "report" && initial.ready() && !initial.measured()) {
+        std::this_thread::sleep_for(50ms);
+        initial = Status(v);
+    }
     auto h = initial.target();
     std::printf("virtual=%u display=%u%s\n", v, h, initial.text.c_str());
     if (!v || !initial.online())
@@ -386,7 +419,11 @@ int main(int argc, char **argv) {
     bool ok = !cancel && cpuWindow(v, h, seconds(cpu), playing, op == "warm");
     if (!cancel && playing)
         ok = latencyWindow(v, h, seconds(timing)) && ok;
-    delta("session_delta", initial, Status(v));
+    Status last(v);
+    if (playing && !last.field("firstOutputUS").empty())
+        std::printf("last_physical_start mixer_us=%lld first_nonzero_callback_us=%lld\n",
+                    last.n("mixerUS"), last.n("firstOutputUS"));
+    delta("session_delta", initial, last);
     bool stopped = stream.stop();
     return ok && stopped && !cancel ? 0 : 4;
 }

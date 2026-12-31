@@ -16,10 +16,13 @@ template <class T> Preference readBytes(const T &p) {
 } // namespace
 
 int main() {
-    static_assert(diagnosticVersion("0.8.0") && diagnosticVersion("0.7.0") && diagnosticVersion("0.6.2") &&
-                  diagnosticVersion("0.5.0") && diagnosticVersion("0.4.10"));
+    static_assert(diagnosticVersion("1.0.0") && diagnosticVersion("1.0.11"));
+    static_assert(!diagnosticVersion("1.0.") && !diagnosticVersion("1.0.0-rc") &&
+                  !diagnosticVersion("1.1.0") && !diagnosticVersion("2.0.0"));
+    static_assert(diagnosticVersion("0.9.0") && diagnosticVersion("0.8.0") && diagnosticVersion("0.7.0") &&
+                  diagnosticVersion("0.6.2") && diagnosticVersion("0.5.0") && diagnosticVersion("0.4.10"));
     static_assert(!diagnosticVersion("") && !diagnosticVersion("0.7.") &&
-                  !diagnosticVersion("0.7.x") && !diagnosticVersion("0.9.0"));
+                  !diagnosticVersion("0.7.x") && !diagnosticVersion("0.10.0"));
     std::array<mi::Candidate, 2> screens{{{31, kAudioDeviceTransportTypeHDMI, "Mi Monitor", "test-one"},
                                           {41, kAudioDeviceTransportTypeHDMI, "Mi Monitor", "test-two"}}};
     const Preference clean{};

@@ -20,5 +20,10 @@
     <choice id="local.displayvolumelab.pkg" visible="false">
         <pkg-ref id="local.displayvolumelab.pkg"/>
     </choice>
+    <pkg-ref id="local.displayvolumelab.pkg">
+        <must-close>
+            <app id="local.displayvolumelab.Settings"/>
+        </must-close>
+    </pkg-ref>
     <pkg-ref id="local.displayvolumelab.pkg" version="@VERSION@" onConclusion="none">DisplayVolumeLab-core.pkg</pkg-ref>
 </installer-gui-script>

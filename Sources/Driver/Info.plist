@@ -18,13 +18,13 @@
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.8.0</string>
+  <string>1.0.0</string>
   <key>CFBundleSupportedPlatforms</key>
   <array>
     <string>MacOSX</string>
   </array>
   <key>CFBundleVersion</key>
-  <string>18</string>
+  <string>21</string>
   <key>AudioServerPlugIn_MachServices</key>
   <array>
     <string>local.displayvolumelab.Relay</string>
