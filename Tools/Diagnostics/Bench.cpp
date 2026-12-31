@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume Lab 0.7. Standalone diagnostics for the 0.4–0.7 stat ABI.
+// Display Volume 0.8. Standalone diagnostics for the 0.4–0.8 stat ABI.
 // No default device, volume, mute, sample rate or buffer property is written.
 // test opens only the virtual output. All other subcommands are read-only.
 // ps reports cumulative CPU time in centiseconds. The CPU window contains no

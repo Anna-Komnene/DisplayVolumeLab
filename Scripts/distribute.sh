@@ -21,7 +21,7 @@ case "$mode" in
         [ "$#" -eq 2 ] || usage
         application=-
         timestamp=--timestamp=none
-        name="DisplayVolumeLab-$version-arm64-REHEARSAL.pkg"
+        name="DisplayVolume-$version-arm64-REHEARSAL.pkg"
         ;;
     --sign)
         [ "$#" -eq 3 ] || usage
@@ -49,7 +49,7 @@ print(installer[2])
         application=$(printf '%s\n' "$pair" | head -n 1)
         installer=$(printf '%s\n' "$pair" | tail -n 1)
         timestamp=--timestamp
-        name="DisplayVolumeLab-$version-arm64.pkg"
+        name="DisplayVolume-$version-arm64.pkg"
         ;;
     *) usage ;;
 esac

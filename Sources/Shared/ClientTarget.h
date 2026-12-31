@@ -12,7 +12,7 @@ namespace setup {
 // Versions with the expected diagnostic field names and counters.
 inline constexpr bool diagnosticVersion(std::string_view version) {
     return version.size() >= 5 && version.starts_with("0.") && version[2] >= '4' &&
-           version[2] <= '7' && version[3] == '.' &&
+           version[2] <= '8' && version[3] == '.' &&
            version.find_first_not_of("0123456789", 4) == std::string_view::npos;
 }
 

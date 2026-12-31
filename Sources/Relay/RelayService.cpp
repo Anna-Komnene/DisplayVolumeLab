@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume Lab 0.7. Client HAL calls live in this unprivileged process.
+// Display Volume 0.8. Client HAL calls live in this unprivileged process.
 // The control queue owns the device lifecycle, preferences and XPC connections.
 #include "Receiver.h"
 #include <notify.h>

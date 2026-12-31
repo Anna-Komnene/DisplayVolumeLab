@@ -4,10 +4,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 out="$1"
+version=$(plutil -extract CFBundleShortVersionString raw "$out/root/Applications/Display Volume.app/Contents/Info.plist")
+pkg="$out/DisplayVolume-$version.pkg"
 pkgbuild --analyze --root "$out/root" "$out/components.plist"
 for i in 0 1; do
   plutil -replace "$i.BundleIsRelocatable" -bool NO "$out/components.plist"
   plutil -replace "$i.BundleOverwriteAction" -string upgrade "$out/components.plist"
 done
-pkgbuild --root "$out/root" --component-plist "$out/components.plist" --ownership recommended --install-location / --identifier local.displayvolumelab.pkg --version 0.7.0 --scripts Packaging/Installer "$out/DisplayVolumeLab-0.7.0.pkg"
-pkgutil --payload-files "$out/DisplayVolumeLab-0.7.0.pkg" | grep -v '/\._'
+pkgbuild --root "$out/root" --component-plist "$out/components.plist" --ownership recommended --install-location / --identifier local.displayvolumelab.pkg --version "$version" --scripts Packaging/Installer "$pkg"
+pkgutil --payload-files "$pkg" | grep -v '/\._'

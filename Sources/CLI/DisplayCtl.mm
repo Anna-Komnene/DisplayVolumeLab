@@ -118,7 +118,7 @@ int list(xpc_object_t response, std::optional<setup::Challenge> window) {
     auto saved = xpc_dictionary_get_array(response, "profiles");
     if (!challenge(response, salt) || !saved || !xpc_dictionary_get_value(response, "configured") ||
         !xpc_dictionary_get_bool(response, "nativeGuard"))
-        return fail(@"转发服务版本过旧，请完整安装 0.7.0 或更新版本，重启 Mac 后刷新。");
+        return fail(@"转发服务版本过旧，请重新安装 Display Volume，重启 Mac 后再试。");
     const setup::WindowIdentity identity(salt, window);
     auto devices = mi::displayDevices(true);
     const auto selectedID = setup::resolve(devices, response);
@@ -226,7 +226,7 @@ int main(int argc, const char **argv) {
         if (apply || byKey) {
             auto state = send(nullptr, 0, false, -1);
             if (!state || xpc_get_type(state) != XPC_TYPE_DICTIONARY || !xpc_dictionary_get_bool(state, "nativeGuard"))
-                return fail(@"请完整安装 0.7.0 并重启 Mac。");
+                return fail(@"请重新安装 Display Volume 并重启 Mac。");
             if (byKey) {
                 if (!challenge(state, opts.session))
                     return fail(@"服务未就绪，请重新检测。");

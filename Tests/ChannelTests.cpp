@@ -82,7 +82,7 @@ int main() {
         w->store(signal.data(), 128);
     assert(w->queued() == limit && w->dropped.load() == 51200 - limit);
     auto s = w->status(true);
-    assert(CFStringFind(s, CFSTR("version=0.7.0"), 0).location != kCFNotFound);
+    assert(CFStringFind(s, CFSTR("version=0.8.0"), 0).location != kCFNotFound);
     assert(CFStringFind(s, CFSTR("routeEpoch=123456"), 0).location != kCFNotFound);
     CFRelease(s);
     receiver::shared = nullptr;

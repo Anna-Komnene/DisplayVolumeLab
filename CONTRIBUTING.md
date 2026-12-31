@@ -2,7 +2,7 @@
 
 [项目首页](README.md) · [English overview](docs/README.en.md) · [安装与排障](docs/SETUP.md) · [性能测量](docs/PERFORMANCE.md)
 
-只想在 Mac 上调节显示器音量，请[下载 0.7.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
+只想在 Mac 上调节显示器音量，请[下载 0.8.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.8.0/DisplayVolume-0.8.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
 
 在装有完整版 Xcode 的 Apple Silicon Mac 上运行 `./build.sh`。第一行打印临时构建目录。构建会运行 C++ 和 Swift 离线测试，生成可检查的驱动、设置应用和服务目录。无需开发签名、管理员权限或外接屏幕。
 
@@ -14,7 +14,7 @@ flowchart LR
     B --> C["共享环形缓冲"]
     C --> D["转发服务<br/>增益与静音"]
     D --> E["HDMI 或 DisplayPort"]
-    F["系统音量键"] -.-> B
+    F["macOS 系统音量"] -.-> B
     G["设置应用"] -. "通过 displayctl 保存预设" .-> D
     G -. "手动切换或撤销" .-> H["macOS 默认输出"]
     D -. "一次性授权" .-> I["当前用户的 DisplayWatch"]
@@ -29,7 +29,7 @@ flowchart LR
 
 | 你想修改的功能 | 代码入口 | 优先验证 |
 | --- | --- | --- |
-| 键盘滚轮、静音和声道平衡 | [PureDriver.cpp](Sources/Driver/PureDriver.cpp) | [DriverTests.cpp](Tests/DriverTests.cpp) |
+| 系统音量、静音和声道平衡 | [PureDriver.cpp](Sources/Driver/PureDriver.cpp) | [DriverTests.cpp](Tests/DriverTests.cpp) |
 | 跨进程传输和队列 | [DriverBridge.h](Sources/Driver/DriverBridge.h) · [Channel.h](Sources/Shared/Channel.h) | [ChannelTests.cpp](Tests/ChannelTests.cpp) |
 | 播放、时钟、欠载与缓冲恢复 | [RelayService.cpp](Sources/Relay/RelayService.cpp) · [Receiver.h](Sources/Relay/Receiver.h) · [Relay.h](Sources/Relay/Relay.h) | [StreamTests.cpp](Tests/StreamTests.cpp) · [RecoveryTests.cpp](Tests/RecoveryTests.cpp) |
 | 启动音质、保活与续播 | [Timing.h](Sources/Relay/Timing.h) · [Standby.h](Sources/Relay/Standby.h) · [Relay.h](Sources/Relay/Relay.h) | [StartupTests.cpp](Tests/StartupTests.cpp) · [StandbyTests.cpp](Tests/StandbyTests.cpp) · [ResumeTests.cpp](Tests/ResumeTests.cpp) |
@@ -65,7 +65,7 @@ Display Volume 只接管已确认无法用系统调节音量的显示器。应�
 
 ## 检查设置窗口
 
-主窗口根据实际输出显示音量开关，设置窗口按显示器分别编辑。只有关闭后仍是同一台显示器时才显示开启的开关。其他输出显示设备名与「切回」。检查音量调节和静音时，窗口通过系统通知读取状态。相关离线测试包含在 `./build.sh` 中。
+主窗口根据实际输出显示音量开关，设置窗口按显示器分别编辑。若关闭系统音量调节后仍从同一台显示器播放，主窗口会显示已打开的开关。若原输出是其他设备且可以恢复，窗口会显示该设备名与「切回」。检查音量调节和静音时，窗口通过系统通知读取状态。相关离线测试包含在 `./build.sh` 中。
 
 在有桌面会话的 Mac 上，可用下面的命令渲染中英文、深浅色界面并检查确认框。渲染程序使用模拟数据，不启动应用入口或音频监听。
 

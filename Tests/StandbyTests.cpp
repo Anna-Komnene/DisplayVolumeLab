@@ -30,5 +30,5 @@ int main() {
     assert(!s.hold(66000, true, false) && s.hold(99999, true, true));
     s = {};
     assert(!s.hold(51001, true, false));
-    std::puts("PASS 0.7.0 standby deadlines, short sounds, repeated playback, prewarm and route loss.");
+    std::puts("PASS standby deadlines, short sounds, repeated playback, prewarm and route loss.");
 }

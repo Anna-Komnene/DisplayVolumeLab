@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
-// Display Volume Lab 0.7. Standalone Core Audio diagnostics.
+// Display Volume 0.8. Standalone Core Audio diagnostics.
 // report is read-only. test sends a tiny nonzero pattern only to the virtual
 // output. controls temporarily lowers only its software volume and tests mute.
 // gain checks the relay peak while running that same low-level pattern.

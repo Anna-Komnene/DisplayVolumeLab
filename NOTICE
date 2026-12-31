@@ -71,6 +71,10 @@ Version 0.7.0 checks native volume support before publishing or changing
 routes, simplifies setup, protects other outputs and improves timing and
 restart handling. NativeVolume.h and the settings bridge are original work.
 
+Version 0.8.0 renames the settings app to Display Volume and adds a layered
+fader icon, display-specific settings, live volume checks, and safer handling
+of output changes, profile storage and audio buffers.
+
 Attribution by file in the reorganized source tree
 
 Sources/Driver/PureDriver.cpp and Sources/Driver/Info.plist adapt the

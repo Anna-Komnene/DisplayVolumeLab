@@ -126,8 +126,8 @@ private final class Fixture {
         precondition(unicode.resolve([(12, "样例屏幕")])?.id == 12)
         precondition(DisplayMatch.selectionKey(uid: "样例屏幕", challenge: challenge) ==
                      "f3e49ee3dac44950bd5ddc7413f538612ad4d4100d98a241e209ab8569368744")
-        let status = "published=yes,available=yes,version=0.7.0,targetID=91,routeEpoch="
-        precondition(RouteSession(status.replacingOccurrences(of: "0.7.0", with: "0.6.2") + "17") == nil)
+        let status = "published=yes,available=yes,version=0.8.0,targetID=91,routeEpoch="
+        precondition(RouteSession(status.replacingOccurrences(of: "0.8.0", with: "0.7.0") + "17") == nil)
         let first = RouteSession(status + "17")!
         let second = RouteSession(status + "18")!
         precondition(first.relayID == 91 && first.epoch == 17)
