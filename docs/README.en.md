@@ -1,65 +1,62 @@
-<p align="center">
-  <img src="assets/icon.png" alt="" width="88">
-</p>
-<h1 align="center">Display Volume Lab</h1>
-<p align="center"><b>Use your Mac’s volume keys with an HDMI or DisplayPort monitor.</b></p>
+<img src="../Sources/Settings/AppIcon.png" width="96" alt="" align="right">
 
-<p align="center">
-  <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg"><b>Download 0.7.0 for Apple silicon</b></a>
-  · <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.7.0">Release notes</a>
-  · <a href="https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256">SHA-256</a>
-  · <a href="../README.md">简体中文</a>
-</p>
-<p align="center"><sub>Stable release 0.7.0 · macOS 15 or later · Signed with Apple Developer ID · Notarized by Apple</sub></p>
+# Display Volume
 
-If your monitor’s volume slider is grayed out, Display Volume Lab adds an adjustable output in **System Settings → Sound**. Use your keyboard or Control Center to change the volume or mute your Mac. The remote still sets the monitor’s hardware volume.
+Control your external display’s volume in macOS.
 
-## Get started
+Use it if your Mac’s volume slider turns gray when you connect a display over HDMI or DisplayPort.
 
-1. **Install and restart.** Stop playback, quit any previous version and open the [installer](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg). Approve the system-wide installation as an administrator, then restart your Mac.
-2. **Choose your display.** Connect the monitor and open **Display Volume Lab** in Applications. Turn down the monitor with its remote, then click **Enable Volume Keys**. If you’re using headphones, clicking **Switch to** moves audio to the named display.
-3. **Test the keys.** Click the gear → **Check Volume Keys** and press Volume Down or Mute within 15 seconds. The check is silent. Unmute and play something at low volume to confirm sound, then quit the app.
+**[Download 0.7.0](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)** · Apple silicon · macOS 15 or later · [简体中文](../README.md)
 
-<p align="center">
-  <img src="assets/first-run-en.png" width="350" alt="Enable volume keys for the selected monitor">
-  <img src="assets/volume-check-en.png" width="350" alt="Volume keys enabled, with a shortcut to switch back to Mac speakers">
-</p>
+## Get started with 0.7.0
 
-## Compatibility
+1. Open the installer, follow the prompts and restart your Mac.
+2. Pause playback and turn down the volume using the display’s buttons or remote.
+3. Open **Display Volume Lab** in Applications, choose your display and click **Enable Volume Keys**.
 
-The app only enables displays with confirmed fixed volume. If your Mac can already adjust the display’s volume, select it directly in Sound Settings. If detection fails, check the connection and press **⌘R**.
+You can now quit the app. Adjust the volume in Control Center, in System Settings or with your keyboard.
 
-- **Mac** · Apple silicon, macOS 15 or later. No Xcode or developer account required.
-- **Connection** · Core Audio must report HDMI or DisplayPort, including through a USB-C adapter or dock.
-- **Audio** · One 48 kHz stereo Float32 stream, up to 2,048 frames per buffer. Check Audio MIDI Setup. Multichannel audio and encoded passthrough are unsupported.
+> If you built the app from source, open **Display Volume** in step 3 and turn on **System volume control**. If another device is selected, click **Switch** or **Use Speakers…** next to your display.
 
-## Per-display settings
+## Common questions
 
-Click the gear (**⌘,**) to edit the selected display’s preset. All users on this Mac share these presets. Changes save automatically for the current display. If a save is pending, stop playback and wait for confirmation. Switching to another display requires confirmation while the virtual output is active.
+**Does installation require administrator access?**
 
-<p align="center"><img src="assets/startup-en.png" width="350" alt="On connect, ultra-low latency, volume limit and the volume key check"></p>
+Yes. Everyone on this Mac shares the audio driver and display settings.
 
-| Setting | What it does |
-| --- | --- |
-| **On connect** | **Automatic** switches from Mac speakers or the same display’s direct output. Choose **From Mac speakers only** to keep direct output, or **Manual** to switch yourself. |
-| **Ultra-low latency** | Keeps the output ready while it’s selected, using more power at idle. Leave it off for smart standby, which releases the output after a short pause. |
-| **Volume limit** | Caps software volume at 1–100%. Direct monitor output and other sources bypass the limit. |
+**Will connecting a display interrupt my headphones?**
 
-**Headphones keep priority.** Automatic switching leaves headphones, Bluetooth and USB devices, other displays and unidentified outputs in place. To restore your previous output, click **Switch back to** followed by the device name. Otherwise, choose **Open Sound Settings**.
+The app keeps your headphones selected. Switching to the display manually plays sound through its speakers.
 
-## Updates and removal
+**How do I switch back to headphones or Mac speakers?**
 
-- **Check for Updates…** in the app menu contacts GitHub only when you click it. Choose **View Releases** to download and install an update yourself.
-- **Uninstall Display Volume Lab…** removes the app, driver and services for everyone. Stop playback and move both sound and alerts to another device first. Confirm the action, authorize it in macOS and restart your Mac. Local presets and backups are kept.
+Choose the device in **Control Center → Sound**. To prevent automatic switching next time, press ⌘, in the app and choose **On connect → Manual**. In the new interface, choose **When connected → Don’t switch automatically**.
 
-## Development
+**Why does the display still show the same volume?**
 
-Install Xcode, then run `./build.sh` from the repository root to build and run offline tests. No signing identity, driver installation or connected display is required.
+macOS adjusts the sound sent by your Mac. The display’s buttons or remote still control its hardware volume. Changing the volume in macOS leaves other sources, such as game consoles, untouched.
 
-[Contributing](../CONTRIBUTING.md) · [Setup and troubleshooting](SETUP.md) · [Performance measurements](PERFORMANCE.md) · [Report an issue](https://github.com/Anna-Komnene/DisplayVolumeLab/issues)
+**Why can’t I find my display?**
 
-## License
+Look in **System Settings → Sound → Output**. With a USB-C adapter or dock, your Mac must recognize the audio connection as HDMI or DisplayPort. If your Mac already controls the volume, you can use the display directly.
 
-Original material and project changes on this branch use [MIT + No Capture 1.1](../LICENSE) (`LicenseRef-MITNC-1.1`), a source-available license with exclusions. It does not meet the OSI Open Source Definition.
+**How do I uninstall?**
 
-Derived from [Mac Display Volume](https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138) by boyan01. Upstream portions retain their [Apache-2.0 terms](../licenses/Apache-2.0.txt). See [NOTICE](../NOTICE) and the [original upstream text](../licenses/UPSTREAM.txt). Earlier releases retain their original terms, including [v0.5.2](https://github.com/Anna-Komnene/DisplayVolumeLab/blob/v0.5.2/LICENSE).
+Stop playback and move both sound and alerts to another device. In the app menu, choose **Uninstall Display Volume Lab…** (0.7.0) or **Uninstall Display Volume…** (source build). Follow the prompts and restart your Mac. Your settings and local backups are kept.
+
+<details>
+<summary>Compatibility and per-display settings</summary>
+
+- **Audio format.** Check Audio MIDI Setup for a single 48 kHz stereo Float32 stream with up to 2,048 frames per buffer. Multichannel audio and encoded passthrough are unsupported.
+- **Automatic switching.** By default the app switches only from Mac speakers or the same display’s direct output. Choose **From Mac speakers only** to keep direct display output.
+- **Volume limit.** Set a limit of 1–100% in the app’s settings. Direct output and other sources bypass the limit. Turn down the display before switching back.
+- **Ultra-low latency.** Keeps the output ready while selected. It uses more power when idle. Leave this off to let the app release the output after a short pause.
+- **Saving.** Changes to the current display save automatically. If a save is pending, stop playback and wait for confirmation. Settings for another display save when you switch to it.
+
+</details>
+
+---
+
+[Setup and troubleshooting (Chinese)](SETUP.md) · [Release notes](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/tag/v0.7.0) · [SHA-256](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [Report an issue](https://github.com/Anna-Komnene/DisplayVolumeLab/issues) · [Performance](PERFORMANCE.md) · [Contributing](../CONTRIBUTING.md)
+
+Based on [Mac Display Volume](https://github.com/boyan01/mac-display-volume/tree/8e5156f2c182f6acf1a28ab802b57875800d3138) by boyan01. Original work and changes on this branch use [MIT + No Capture 1.1](../LICENSE) (`LicenseRef-MITNC-1.1`), a source-available license with restrictions. Upstream code retains its [Apache-2.0 license](../licenses/Apache-2.0.txt). Earlier releases keep their original terms. [Notices](../NOTICE) · [Original upstream text](../licenses/UPSTREAM.txt)

@@ -2,7 +2,7 @@
 
 [项目首页](README.md) · [English overview](docs/README.en.md) · [安装与排障](docs/SETUP.md) · [性能测量](docs/PERFORMANCE.md)
 
-只想使用音量键，请[下载 0.7.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
+只想在 Mac 上调节显示器音量，请[下载 0.7.0 稳定版](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg)。正式安装包使用 Apple Developer ID 签名，已通过 Apple 公证。[SHA-256 校验文件](https://github.com/Anna-Komnene/DisplayVolumeLab/releases/download/v0.7.0/DisplayVolumeLab-0.7.0-arm64.pkg.sha256) · [校验与安装步骤](docs/SETUP.md#安装正式版)
 
 在装有完整版 Xcode 的 Apple Silicon Mac 上运行 `./build.sh`。第一行打印临时构建目录。构建会运行 C++ 和 Swift 离线测试，生成可检查的驱动、设置应用和服务目录。无需开发签名、管理员权限或外接屏幕。
 
@@ -23,6 +23,8 @@ flowchart LR
 
 实线是音频数据，虚线是控制操作。驱动向共享内存写入样本和控制值，转发服务负责物理设备的 I/O。音频回调中避免分配内存、加锁、写日志、访问磁盘和同步 IPC。与 HAL 宿主通信时，先释放状态锁，避免同步回读导致死锁。
 
+物理设备协商的缓冲大小为 [32～2,048 帧](Sources/Shared/AudioLimits.h)。短于 32 帧的收尾数据仍会播放。回调收到超过上限的块或无效声道布局时会清零输出、记录错误并停止更新有效回调时间。控制队列负责重新检查设备。修改这些逻辑后，请运行 [OutputBufferTests](Tests/OutputBufferTests.cpp) 和 [PhaseTests](Tests/PhaseTests.cpp)。
+
 ## 从哪里读代码
 
 | 你想修改的功能 | 代码入口 | 优先验证 |
@@ -32,6 +34,8 @@ flowchart LR
 | 播放、时钟、欠载与缓冲恢复 | [RelayService.cpp](Sources/Relay/RelayService.cpp) · [Receiver.h](Sources/Relay/Receiver.h) · [Relay.h](Sources/Relay/Relay.h) | [StreamTests.cpp](Tests/StreamTests.cpp) · [RecoveryTests.cpp](Tests/RecoveryTests.cpp) |
 | 启动音质、保活与续播 | [Timing.h](Sources/Relay/Timing.h) · [Standby.h](Sources/Relay/Standby.h) · [Relay.h](Sources/Relay/Relay.h) | [StartupTests.cpp](Tests/StartupTests.cpp) · [StandbyTests.cpp](Tests/StandbyTests.cpp) · [ResumeTests.cpp](Tests/ResumeTests.cpp) |
 | 首次设置、预设编辑与切换确认 | [设置应用](Sources/Settings/) · [DisplayCtl.mm](Sources/CLI/DisplayCtl.mm) | [SetupTests.swift](Tests/SetupTests.swift) · [FlowTests.swift](Tests/FlowTests.swift) |
+| 主窗口、设备设置和音量通知 | [DisplayViews.swift](Sources/Settings/DisplayViews.swift) · [VolumeObserver.swift](Sources/Settings/VolumeObserver.swift) | [RenderSetup.swift](Tests/RenderSetup.swift) · [VolumeObserverTests.swift](Tests/VolumeObserverTests.swift) |
+| 应用图标 | 用 Icon Composer 打开 [AppIcon.icon](Sources/Settings/AppIcon.icon/) | 检查浅色和深色外观，同步更新旧版工具链和文档共用的 [AppIcon.png](Sources/Settings/AppIcon.png) |
 | 原生音量识别与目标筛选 | [NativeVolume.h](Sources/Shared/NativeVolume.h) · [VolumeCheck.cpp](Sources/Settings/VolumeCheck.cpp) | [NativeVolumeTests.cpp](Tests/NativeVolumeTests.cpp) · [EligibilityTests.cpp](Tests/EligibilityTests.cpp) |
 | 手动检查更新与卸载 | [Maintenance.swift](Sources/Settings/Maintenance.swift) | [MaintenanceTests.swift](Tests/MaintenanceTests.swift) |
 | 多屏选择、音量上限与旧偏好迁移 | [Profiles.h](Sources/Shared/Profiles.h) · [Preferences.h](Sources/Shared/Preferences.h) | [ProfileTests.cpp](Tests/ProfileTests.cpp) · [PreferenceTests.cpp](Tests/PreferenceTests.cpp) |
@@ -40,13 +44,15 @@ flowchart LR
 
 ## 修改设备选择和接管逻辑
 
-Display Volume Lab 只接管已确认无法用系统调节音量的显示器。应用可以记住多台显示器，每次向一台转发声音。调试时请分别核对以下环节。
+Display Volume 只接管已确认无法用系统调节音量的显示器。应用可以记住多台显示器，每次向一台转发声音。调试时请分别核对以下环节。
 
 1. **只读检测音量支持。** 在控制线程调用 `mi::volumeSupport`。检测系统主音量、虚拟主音量、各声道和输出音量控件的可写性。只有 `fixed` 可以继续，`native` 与 `unknown` 都应跳过。只读音量、静音或平衡控件不能证明音量可调。测试用模拟属性，避免向真实设备试写音量。
 2. **转发服务选择物理设备。** 先在完整设备列表里确认身份唯一，再检查音量能力与格式。当前屏幕仍可用时，插入另一台屏幕不会替换它。首选屏不可用时，只有唯一符合条件的自动候选屏幕可以接替。显示器音量、静音、声道平衡、音量上限、启动方式、缓冲和接入策略保存在本机共享预设中。
-3. **前台用户切换系统输出。** 自动接管须先领取一次性授权，再按策略检查当前输出。「自动启用」仅接受已确认的内置扬声器或目标显示器的直连音频，旧预设关闭耳机保护也不能覆盖这条规则。独立设置的提示音输出保持原样。手动和自动切换共用当前用户的撤销记录，显示器切换或驱动重新连接后，旧记录随 `routeEpoch` 变化而失效。
+3. **前台用户切换系统输出。** 自动接管须先领取一次性授权，再按策略检查当前输出。「自动切换」仅接受已确认的内置扬声器或目标显示器的直连音频，旧预设关闭耳机保护也不能覆盖这条规则。独立设置的提示音输出保持原样。手动和自动切换共用当前用户的撤销记录，显示器切换或驱动重新连接后，旧记录随 `routeEpoch` 变化而失效。
 
-后台服务、命令行工具和设置应用可能看到不同的 Core Audio 设备编号。用当前会话的设备指纹在各进程内分别解析目标，参考 [ClientTarget.h](Sources/Shared/ClientTarget.h) 和 [TargetTests.cpp](Tests/TargetTests.cpp)。设备重名、编号复用、显示器断开和用户中途改选都应有离线测试覆盖。修改共享内存布局时，同步核对两端协议版本和升级行为。
+后台服务、命令行工具和设置应用可能看到不同的 Core Audio 设备编号。设置应用启动时生成一次随机值，通过 `displayctl --window` 保持同一台显示器的选择在服务休眠后仍然有效。查询预设和写入时仍需使用服务当前的会话，并重新核对设备身份。参考 [WindowIdentity](Sources/Shared/WindowIdentity.h)、[WindowIdentityTests](Tests/WindowIdentityTests.cpp) 和 [TargetTests](Tests/TargetTests.cpp)。
+
+仅当预设文件和旧版配置都不存在时，才视为首次使用。读取失败后，[ProfileStore](Sources/Relay/ProfileStore.h) 会阻止保存，直到重新读取成功。可用 [ProfileStoreTests](Tests/ProfileStoreTests.cpp) 验证短读、损坏、未知版本和写入失败时原文件是否保留。修改共享内存布局时，同步核对两端协议版本和升级行为。
 
 [Tests/Legacy](Tests/Legacy/) 保存早期驱动作为三组离线测试的参考实现，测试用例覆盖缓冲、变长音频块和模拟时钟漂移。实际安装的驱动来自 [Sources/Driver](Sources/Driver/)。单独构建 Xcode 工程只会生成驱动，完整本机安装请使用 [Setup.command](Setup.command)。
 
@@ -56,6 +62,19 @@ Display Volume Lab 只接管已确认无法用系统调节音量的显示器。�
 2. 修改音频链路时，分别报告设备格式、实际块长、采样窗口和欠载计数。区分内部等待、系统音量响应和扬声器实际延迟。
 3. 需要排查实体设备时，按 [排障文档](docs/SETUP.md) 收集必要信息。移除设备 UID、序列号、用户名、开发者身份及个人桌面截图。
 4. 请勿提交本机配置、签名产物、密钥、证书、完整系统日志或音频样本。替换文档截图时可用 [RenderSetup.swift](Tests/RenderSetup.swift) 中的虚构设备。
+
+## 检查设置窗口
+
+主窗口根据实际输出显示音量开关，设置窗口按显示器分别编辑。只有关闭后仍是同一台显示器时才显示开启的开关。其他输出显示设备名与「切回」。检查音量调节和静音时，窗口通过系统通知读取状态。相关离线测试包含在 `./build.sh` 中。
+
+在有桌面会话的 Mac 上，可用下面的命令渲染中英文、深浅色界面并检查确认框。渲染程序使用模拟数据，不启动应用入口或音频监听。
+
+```sh
+preview=$(mktemp -d)
+xcrun swiftc -target arm64-apple-macosx15.0 -D SETUP_PREVIEW -parse-as-library \
+  Sources/Settings/*.swift Tests/RenderSetup.swift -o "$preview/RenderSetup"
+"$preview/RenderSetup" Sources/Settings/AppIcon.png "$preview/windows"
+```
 
 ## 构建分发包
 
